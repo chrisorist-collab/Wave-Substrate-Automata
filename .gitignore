@@ -1,0 +1,10 @@
+.godot/
+build/
+.vs/
+*.pdb
+*.tmp
+*.log
+*.obj
+*.exp
+*.lib
+*.zip

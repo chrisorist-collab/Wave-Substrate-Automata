@@ -1,0 +1,124 @@
+// Godot 4.4 stable C ABI. A RefCounted owns exactly one World.
+#include "world.hpp"
+#include "gdextension_interface.h"
+#include <cmath>
+#include <cstdio>
+
+namespace {
+using namespace wave;
+GDExtensionInterfaceGetProcAddress proc;
+GDExtensionClassLibraryPtr library;
+#define API(type, name) reinterpret_cast<GDExtensionInterface##type>(proc(#name))
+struct Name {
+    alignas(8) unsigned char storage[16]{};
+    explicit Name(const char* text) {
+        API(StringNameNewWithLatin1Chars,string_name_new_with_latin1_chars)(storage,text,false);
+    }
+    ~Name() { API(VariantGetPtrDestructor,variant_get_ptr_destructor)(GDEXTENSION_VARIANT_TYPE_STRING_NAME)(storage); }
+    operator void*() { return storage; }
+};
+constexpr auto FLOAT=GDEXTENSION_VARIANT_TYPE_FLOAT;
+constexpr auto ARRAY64=GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT64_ARRAY;
+void* create(void*) {
+    Name parent("RefCounted"),type("WaveWorld");
+    auto object=API(ClassdbConstructObject,classdb_construct_object)(parent);
+    API(ObjectSetInstance,object_set_instance)(object,type,new World);
+    return object;
+}
+void destroy(void*,void* world) { delete static_cast<World*>(world); }
+
+std::vector<double> snapshot(const World& w) {
+    std::vector<double> data{double(w.now),double(w.active.size()),double(w.cells.size()),
+        double(w.formed),double(w.released),double(w.culled)};
+    auto encode=[&](const Packet& p,R at,V x,R r,int polarity,Id owner,R metric) {
+        for(auto& t:p.tones) {
+            auto phase=p.phase(t,x,at);
+            data.insert(data.end(),{double(x.x),double(x.y),double(x.z),double(r),
+                double(p.dir.x),double(p.dir.y),double(p.dir.z),double(t.lambda),
+                double(t.amp*p.gain(at)),double(phase),double(polarity),double(owner),
+                double(metric),double(at-p.born)});
+        }
+    };
+    for(auto& p:w.active) encode(p,w.now,p.center(w.now),p.radius(w.now),0,p.id,0);
+    for(auto& c:w.cells) for(auto& a:c.parents)
+        encode(a.packet,a.frozen,c.x,core,c.sign,c.id,c.peak);
+    return data;
+}
+void output(void* result,const std::vector<double>& data,GDExtensionCallError* err) {
+    auto clean=API(VariantDestroy,variant_destroy);
+    clean(result);
+    API(VariantConstruct,variant_construct)(ARRAY64,result,nullptr,0,err);
+    if(data.empty()) return;
+    alignas(8) unsigned char tmp[64]{},ret[64]{};
+    int64_t len=int64_t(data.size());
+    auto ctor=API(GetVariantFromTypeConstructor,get_variant_from_type_constructor);
+    ctor(GDEXTENSION_VARIANT_TYPE_INT)(tmp,&len);
+    const void* args[]={tmp};
+    Name resize("resize");
+    API(VariantCall,variant_call)(result,resize,args,1,ret,err);
+    clean(tmp); clean(ret);
+    auto put=API(VariantSetIndexed,variant_set_indexed);
+    auto number=ctor(FLOAT);
+    for(int64_t i=0;i<len;++i) {
+        double d=data[i]; number(tmp,&d);
+        GDExtensionBool valid,oob;
+        put(result,i,tmp,&valid,&oob); clean(tmp);
+    }
+}
+void invoke(void*,void* world,const void* const* args,GDExtensionInt n,
+            void* ret,GDExtensionCallError* err) {
+    auto& w=*static_cast<World*>(world);
+    err->error=GDEXTENSION_CALL_OK;
+    auto number=[&](int i){
+        if(API(VariantGetType,variant_get_type)(args[i])!=FLOAT)
+            throw std::invalid_argument("Expected float");
+        double x;
+        API(GetVariantToTypeConstructor,get_variant_to_type_constructor)(FLOAT)(&x,const_cast<void*>(args[i]));
+        if(!std::isfinite(x)) throw std::invalid_argument("Non-finite argument");
+        return x;
+    };
+    try {
+        if(n==1) {
+            double travel=number(0);
+            if(travel==-1) w=World{};
+            else w.advance(travel);
+        } else if(n==5) {
+            w.inject(number(0),{number(1),number(2),number(3)},number(4));
+        } else if(n!=0) throw std::invalid_argument("Expected zero, one or five arguments");
+        output(ret,snapshot(w),err);
+    } catch(const std::exception& e) {
+        std::fprintf(stderr,"WaveWorld: %s\n",e.what());
+        err->error=GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT;
+        err->argument=0; err->expected=FLOAT;
+    }
+}
+void init(void*,GDExtensionInitializationLevel level) {
+    if(level!=GDEXTENSION_INITIALIZATION_SCENE) return;
+    Name type("WaveWorld"),parent("RefCounted"),method("exchange"),empty("");
+    GDExtensionClassCreationInfo2 info{};
+    info.is_exposed=true; info.create_instance_func=create; info.free_instance_func=destroy;
+    API(ClassdbRegisterExtensionClass2,classdb_register_extension_class2)(library,type,parent,&info);
+    GDExtensionClassMethodInfo m{};
+    GDExtensionPropertyInfo out{};
+    alignas(8) unsigned char hint[16]{};
+    API(StringNewWithUtf8Chars,string_new_with_utf8_chars)(hint,"");
+    out.type=ARRAY64; out.name=empty; out.class_name=empty; out.hint_string=hint; out.usage=6;
+    m.name=method; m.call_func=invoke;
+    m.method_flags=GDEXTENSION_METHOD_FLAG_NORMAL|GDEXTENSION_METHOD_FLAG_VARARG;
+    m.has_return_value=true; m.return_value_info=&out;
+    API(ClassdbRegisterExtensionClassMethod,classdb_register_extension_class_method)(library,type,&m);
+    API(VariantGetPtrDestructor,variant_get_ptr_destructor)(GDEXTENSION_VARIANT_TYPE_STRING)(hint);
+}
+void finish(void*,GDExtensionInitializationLevel level) {
+    if(level!=GDEXTENSION_INITIALIZATION_SCENE) return;
+    Name type("WaveWorld");
+    API(ClassdbUnregisterExtensionClass,classdb_unregister_extension_class)(library,type);
+}
+}
+extern "C" __declspec(dllexport) GDExtensionBool wave_init(GDExtensionInterfaceGetProcAddress get,
+        GDExtensionClassLibraryPtr lib,GDExtensionInitialization* cfg) {
+    library=lib; proc=get;
+    cfg->minimum_initialization_level=GDEXTENSION_INITIALIZATION_SCENE;
+    cfg->initialize=init; cfg->deinitialize=finish; cfg->userdata=nullptr;
+    return true;
+}
