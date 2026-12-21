@@ -1,5 +1,6 @@
 #pragma once
 #include <boost/multiprecision/cpp_bin_float.hpp>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <boost/math/constants/constants.hpp>
 #include <algorithm>
 #include <vector>
@@ -14,6 +15,15 @@ inline const R h("6.62607015e-34"), threshold("1.30"), length_scale("0.42"), cor
 inline const R density_floor("1e-5"), half_width("0.14");
 inline R mod1(R x) { return x - floor(x + R(0.5)); }
 inline R sq(R x) { return x*x; }
+
+// Exact additive accounting in binary model-energy units. Even the square
+// of a binary64 subnormal fits. Field evaluation remains high precision.
+using Energy=boost::multiprecision::cpp_int;
+inline Energy units(R x) { return ldexp(x,2200).convert_to<Energy>(); }
+inline R amount(const Energy& x) { return ldexp(R(x),-2200); }
+inline const R light_speed(299792458), recoil_fraction=R(1)/8;
+inline const R reference_work=2*(1-R(1)/512); // two standard packets
+inline const R reference_amplitude("0.55"), reference_wavelength("550e-9");
 
 struct V {
     R x{}, y{}, z{};
@@ -40,6 +50,12 @@ struct Packet {
     V start, dir;
     R born, width;
     std::vector<Tone> tones;
+    Energy energy{};
+    Id release=0; // shared release event, never a replacement for packet identity
+    Id emitter=0; // nonzero only for a spherical metric recoil
+    bool eligible(V x) const {
+        return !release || (x-start).norm2()>=4*sq(core)*(1-R("1e-110"));
+    }
     R radius(R s) const { return s-born; } // leading edge
     R peak(R s) const { return radius(s)-width; }
     R lag(V x,R s) const { return sqrt((x-start).norm2())-peak(s); }
@@ -54,7 +70,8 @@ struct Packet {
     }
     R gain(V x) const {
         V d=x-start;
-        return length_scale/sqrt(sq(length_scale)+d.norm2()+3*sq(sqrt(d.norm2())-dir.dot(d)));
+        R angular=emitter?R(0):3*sq(sqrt(d.norm2())-dir.dot(d));
+        return length_scale/sqrt(sq(length_scale)+d.norm2()+angular);
     }
     R envelope(V x,R s) const {
         R u=lag(x,s)/width,v=1-u*u;
@@ -65,6 +82,20 @@ struct Packet {
 struct Parent {
     Packet packet;
     R frozen;
+    Energy retained{};
+    R volume{},compression{},amplitude_scale{1};
+    // Inverse volume-coordinate map from the singularity core to the
+    // original finite shell. Its volume Jacobian is Veff/Vcore.
+    V expand(V offset) const {
+        auto& p=packet;
+        R r=sqrt(offset.norm2());
+        if(r==0) return p.start;
+        R outer=std::max(p.radius(frozen),2*p.width);
+        R inner=outer-2*p.width;
+        R u=r/core;
+        R original=cbrt(inner*inner*inner+u*u*u*(3*volume/(2*tau)));
+        return p.start+offset*(original/r);
+    }
 };
 struct Cell {
     Id id;
@@ -72,17 +103,22 @@ struct Cell {
     int sign;
     R peak;
     std::vector<Parent> parents;
+    Energy stored{};
+    R action{};
     R field(V offset) const {
         R u=1-offset.norm2()/sq(core);
         if(u<=0) return 0;
         R f=0;
-        for(auto& [p,s]:parents) {
-            V y=x+offset*(p.width/core);
-            for(auto& t:p.tones) f+=p.envelope(y,s)*t.amp*cos(tau*p.phase(t,y,s));
+        for(auto& parent:parents) {
+            auto& p=parent.packet;
+            R s=parent.frozen;
+            V y=offset.norm2()==0?x:parent.expand(offset);
+            for(auto& t:p.tones) f+=parent.amplitude_scale*p.envelope(y,s)*t.amp*cos(tau*p.phase(t,y,s));
         }
         return u*u*u*f;
     }
     bool external(const Packet& p) const {
+        if(p.emitter==id) return false;
         for(auto& parent:parents) for(auto& stored:parent.packet.tones)
             for(auto& arriving:p.tones) if(stored.source==arriving.source) return false;
         return true;
@@ -161,7 +197,7 @@ struct Jet {
 };
 // Radial carrier and Gaussian derivatives, multiplied by directional spreading.
 // Count distinct packets, never tones of the same released bundle.
-inline Jet sample(const std::vector<Packet>& packets,V x,R s,int sign) {
+inline Jet sample(const std::vector<Packet>& packets,V x,R s,int sign,bool estimate=false) {
     Jet j;
     for(auto& p:packets) {
         V d=x-p.start;
@@ -173,13 +209,16 @@ inline Jet sample(const std::vector<Packet>& packets,V x,R s,int sign) {
         V db=radial-p.dir, gD=d*2+db*(6*b);
         R gain=length_scale/sqrt(D);
         V dg=gD*(-gain/(2*D));
-        R w=v*v*v*exp(-R(4.5)*u*u);
+        R exponent=-R(4.5)*u*u;
+        R w=v*v*v*(estimate?R(std::exp(double(exponent))):exp(exponent));
         R l=(-9*u-6*u/v)/p.width;
         R dl=(-9-6*(1+u*u)/(v*v))/sq(p.width);
         R F=0,Fr=0,Frr=0;
         for(auto& t:p.tones) {
             R k=tau/t.lambda,phi=tau*mod1(t.phase+lag/t.lambda);
-            R a=sign*w*t.amp,c=a*cos(phi),sn=a*sin(phi);
+            R a=sign*w*t.amp;
+            R c=a*(estimate?R(std::cos(double(phi))):cos(phi));
+            R sn=a*(estimate?R(std::sin(double(phi))):sin(phi));
             F+=c;
             Fr+=l*c-k*sn;
             Frr+=(l*l+dl-k*k)*c-2*l*k*sn;
@@ -200,22 +239,33 @@ inline Jet sample(const std::vector<Packet>& packets,V x,R s,int sign) {
 }
 struct Peak { V x; R magnitude{}; int sign=1; };
 inline Peak refine(const std::vector<Packet>& packets,V x,R s,int sign) {
-    Jet j=sample(packets,x,s,sign);
+    bool estimate=true;
+    Jet j=sample(packets,x,s,sign,estimate);
     for(int it=0;it<22 && j.count>=2;++it) {
         V dx;
         bool definite=j.newton(dx);
         if(!definite) dx=j.g*(1/j.scale);
+        // Reduced-angle estimates only steer the search. Rebuild the full
+        // jet before certification or any precision-limited line search.
+        if(estimate && definite && dx.norm2()*j.scale<R("1e-12")) {
+            estimate=false;
+            j=sample(packets,x,s,sign);
+            continue;
+        }
         // Test in both envelope and phase units, even on microscopic carriers.
         if(definite && dx.norm2()<R("1e-30") && dx.norm2()*j.scale<R("1e-24"))
             return {x,j.value,sign};
         if(dx.norm2()==0) break;
         bool accepted=false;
         for(int back=0;back<12;++back) {
-            Jet next=sample(packets,x+dx,s,sign);
+            Jet next=sample(packets,x+dx,s,sign,estimate);
             if(next.value>j.value) { x=x+dx; j=next; accepted=true; break; }
             dx=dx*R(0.5);
         }
-        if(!accepted) break;
+        if(!accepted && estimate) {
+            estimate=false;
+            j=sample(packets,x,s,sign);
+        } else if(!accepted) break;
     }
     return {};
 }

@@ -34,16 +34,47 @@ $$
 
 Here $\mathrm{red}(z)=z-\lfloor z+1/2\rfloor$. The cubic window gives a twice continuously differentiable boundary without Gaussian tails. There is exactly zero illumination until $s=s_0+r$ and after $s=s_0+r+2w$. The pulse travels radially in 3D, brightest along the requested axis. The singular source is regularized by $L$. Its support has finite thickness and far-field amplitude falls as $1/r$, giving finite integrated squared amplitude. A packet expires at $s_0+2w+L\sum |A_i|/\sqrt{10^{-5}}$, when even the squared envelope upper bound at the inner edge is negligible. Expiry is independent of detector and wavelength.
 
-## Signed state and metric
+## Metric implosion and snap-back
 
-For each cell $c$ with point $x_c$, radius $a=0.035$ m, offset $z=x-x_c$ and freeze distance $s_c$, use
+Collapse is an instantaneous change of state at $x_c,s_c$. It consumes each contributing packet in its entirety. A cell is a point with a regularized metric core of radius $a=0.035$ m. Each packet is kept separately, including its original axis, tone vector, phase, launch amplitude, source identity, momentum, time and position. The core is a coordinate transform of those records, with no separate spatial array.
+
+For packet $i$ the effective outer radius is $b_i=\max(2w_i,s_c-s_i)$ and $l_i=b_i-2w_i$. This includes the complete finite emission profile during launch. Let $V_i=4\pi(b_i^3-l_i^3)/3$ and $V_a=4\pi a^3/3$. The volume-coordinate compression sends $o_i+r\hat u$ to
 
 $$
-C_c(x)=\max(0,1-|z|^2/a^2)^3
-\sum_{p\in c}\Psi_p(x_c+zw_p/a,s_c).
+x_c + a\left(\frac{r^3-l_i^3}{b_i^3-l_i^3}\right)^{1/3}\hat u .
 $$
 
-The total driver is $F=\sum_p\Psi_p+\sum_c C_c$. For $T=1.30$, the signed indicator $K=F/(T+|F|)$ sets scale $b=1+K/4$ in $d\ell^2=-c^2dt^2+b^2d\mathbf{x}^2$. This is a constitutive rule. The indicator is not the Ricci scalar. A cell is inert and has no radiance. At zero driver the metric is Minkowski.
+The volume Jacobian is $V_a/V_i$. Parent::expand inverts this map inside the core. Cell::field sums the trapped contributions at the inverse coordinates with a compact cubic taper. At the singular point it uses the frozen parent values at the original interference coordinate. The elastic compression and release occur at the same event. Outside the regularized core, the residual disturbance is the traveling recoil. No stationary radiance is emitted.
+
+### Compression action and energy
+
+The model uses a positive quadratic energy budget $E_i=A_i^2$ at injection in model energy units. A negative trough has positive energy. The compression work is the integral of the packet energy density against the volume loss factor. Because that factor is constant for the map, no spatial quadrature is required.
+
+$$
+W_i=\int_{V_i}\rho_i(y)\max(0,1-V_a/V_i)\,d^3y
+=E_i\max(0,1-V_a/V_i),\quad
+S_{\rm collapse}=\frac{a}{c}\sum_i W_i.
+$$
+
+Take $\eta=1/8$, $W_* = 2(1-1/512)$ and $S_*=aW_*/c$. The metric mode has
+
+$$
+E_R=\sum_i\eta W_i,\quad E_{i,\rm trapped}=E_i-\eta W_i,\qquad
+A_R=0.55\,S_{\rm collapse}/S_*,\quad
+\lambda_R=550\,{\rm nm}\,S_{\rm collapse}/S_* .
+$$
+
+These calibration choices place the default two-unit collapse at 550 nm. The recoil is a metric mode with energy normalization $E_R=(\eta W_*\,550\,{\rm nm}/0.55^2) A_R^2/\lambda_R$. It uses the same causal finite window with isotropic gain $L/\sqrt{L^2+r^2}$, zero net momentum and phase 0 or 1/2 according to the collapse sign. Its leading edge is $|x-x_c|=s-s_c$.
+
+The accounting unit is $2^{-2200}$ model energy units. Each radiated share is rounded down once to this unit and the trapped share is the exact integer remainder. Arbitrary-size integers maintain
+
+$$
+E_{\rm injected}=E_{\rm mobile}+E_{\rm stored}+E_{\rm recoil}+E_{\rm escaped}.
+$$
+
+Expired packets move their entire budget to escaped energy. Reset clears all accounts. This conserves model energy exactly. The signed field, interference cross terms and RGB display are not additional energy accounts. These coefficients describe an automaton, not a measured physical equation of state.
+
+The total metric driver adds mobile fields, compressed core fields and recoil fields. $K=F/(1.30+|F|)$ sets scale $b=1+K/4$ in $d\ell^2=-c^2dt^2+b^2d\mathbf{x}^2$. At zero driver the metric is Minkowski.
 
 ## Collapse search
 
@@ -64,9 +95,26 @@ For $e=d/r$, $\nabla f=f'e$ and $H_f=f''ee^T+f'(I-ee^T)/r$. Apply the product ru
 
 ## Stimulation and transport
 
-A packet can strike a point only on its incoming leading edge at $s_0+|x_c-o|$. Reject past edges, pre-existing wakes and any source ID shared with the cell. Consume that cell once. Its dimensionless phase shift on the incident tones is $C_c(x_c)/(8(1+|C_c(x_c)|))$ turns. Transfer the full incident and frozen profiles, retaining launch phases plus the incident shift, centreline amplitudes scaled by $G(x_c)$, wavelengths and original momentum vectors. The outgoing packet uses the incident half-width and starts at the hit point and time.
+Only a distinct incoming front can stimulate a cell. Contacts are evaluated at $s_0+|x_c-o|$. A cell rejects past fronts, parent lineages and its own recoil by emitter ID. A metric front travels through other cells without donating or duplicating its energy. Its arrival releases their stored components. Recoil is a separate metric mode, so it is not counted as an extra electromagnetic parent for threshold tests.
 
-The momentum ledger assigns each injection $p_i=h_{\rm P}n_i/\lambda_i$. The new axis is $\sum_i p_i/|\sum_i p_i|$, falling back to the incident axis for exact cancellation. The bundle is a single packet for collapse. No source timer or periodic rearming exists. The model conserves the vector ledger, without asserting exact electromagnetic energy conservation at transfer.
+At a hit the cell is erased. Each parent is restored as its own packet at $x_c$, with launch gain $\sqrt{E_{i,\rm trapped}/E_i}$ applied to its original amplitude. Axes, wavelengths, momentum vectors and identities are preserved. To keep the relative timing of parents from different origins, write $q_i$ for the frozen lag at $x_c$. Set the outgoing phase to $\mathrm{red}(\phi_i+(q_i-q_1)/\lambda_i)$. This applies one common retarded-time reference. Equal paths retain their original launch phases. A material trigger is re-anchored as a separate packet with its own orientation and unchanged energy.
+
+### First downstream extremum
+
+The vector ledger uses $p_i=h_{\rm P}n_i/\lambda_i$. The normalized momentum sum selects a **search direction only**. At exact cancellation use the first participating axis. Put $x_*=x_c+2a\hat p$, the nearest forward location where two regularized cores no longer overlap. A released packet cannot nucleate inside its source exclusion sphere. This is an explicit model length, independent of the camera and wavelength.
+
+The solver immediately predicts the first qualifying signed temporal extremum at this location. For elapsed light travel $t$ after the front reaches $x_*$, evaluate the original packet equations with $q_i=w_i-t$. Use the rising Gaussian upper bound to seed a nearby crest and trough, then additional envelope seeds for detuned waves. Newton updates use $t\leftarrow t-f'(t)/f''(t)$, where $f'$ is the negative of the radial derivative at fixed gain and $f''$ is the corresponding second derivative. Require $ff''<0$ and $|f|\ge1.30$. Schedule the actual event at $s_{\rm hit}+2a+t$. Recheck the active field and at least two distinct participating packets at that time. If the search fails, the packets continue to travel freely and can interact with other sources. There is no unconditional cell relocation, automatic emission timer or guaranteed global earliest root.
+
+## Cursor injection
+
+Let $f=-B_z$ be camera forward. Use the physical pixel offset $\delta$ below and a virtual projection distance of 32 mm. This is used for aiming only.
+
+$
+d=\frac{0.032f+\delta}{|0.032f+\delta|},\quad
+D=-E\cdot f,\quad x_{\rm inject}=E+d\frac{D}{d\cdot f}.
+$
+
+The plane through zero is perpendicular to $f$. If $D\le0$, substitute a safe depth of 0.05 m. A click sends both $d$ and the resulting 3D position to the native source. The detector continues to sample its own physical plane.
 
 ## Physical sensor
 
@@ -82,7 +130,7 @@ $$
 \Delta r=\frac{2(E-o)\cdot\delta+|\delta|^2}{|E-o+\delta|+|E-o|}.
 $$
 
-A cell introduces a weak metric delay $\Delta_m=\frac14\int K_c\,d\ell$ along the source-to-pixel segment. The rendering approximation uses the signed frozen peak times the compact cubic core in place of the full compressed oscillations. Clip each segment to the sphere and integrate with 12 midpoint samples. Only this delay uses path integration. The shader evaluates $W$ at $(q_E+\Delta r+\Delta_m)/w$ and advances reference phase by $(\Delta r+\Delta_m)/\lambda$ turns. Camera motion changes sampled phase naturally. For spectral selection the first-order frequency factor is $|1-\hat d\cdot dE/ds|$ at the detector centre. Fast navigation is a coordinate control and does not simulate a relativistic observer.
+A cell introduces a weak metric delay $\Delta_m=\frac14\int K_c\,d\ell$ along the source-to-pixel segment. The rendering approximation uses the signed frozen peak times the compact cubic core in place of the full compressed oscillations. Clip each segment to the sphere and integrate with 12 midpoint samples. Only this delay uses path integration. A recoil skips the lens exactly at its launch site. Its local envelope and phase use the same physical detector positions as all other waves. The shader evaluates $W$ at $(q_E+\Delta r+\Delta_m)/w$ and advances reference phase by $(\Delta r+\Delta_m)/\lambda$ turns. Camera motion changes sampled phase naturally. For spectral selection the first-order frequency factor is $|1-\hat d\cdot dE/ds|$ at the detector centre. Fast navigation is a coordinate control and does not simulate a relativistic observer.
 
 For resolved tones with common wavelength, sum signed amplitudes before squaring. Different wavelengths contribute separate powers. If the transverse footprint exceeds half a cycle or the local phase increment exceeds 65536 cycles, use mean-square carrier power $A^2G^2W^2/2$ for that tone. This is a display approximation. It loses unresolved interference. No physical wavelength is modified. A single snapshot is an instantaneous exposure and high carrier frequencies can alias in time.
 

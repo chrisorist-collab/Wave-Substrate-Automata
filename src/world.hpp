@@ -1,5 +1,5 @@
 #pragma once
-#include "field.hpp"
+#include "recoil.hpp"
 #include <optional>
 #include <cmath>
 #include <limits>
@@ -7,7 +7,13 @@
 namespace wave {
 class World {
     Id serial=0;
-    enum Kind { Hit, Expire, Probe, Nucleate, Horizon };
+    enum Kind { Hit, MetricHit, Expire, MetricExpire, Downstream, Probe, Nucleate, Horizon };
+    std::vector<Encounter> encounters;
+    bool one_release() const {
+        return !active.empty() && active[0].release &&
+            std::all_of(active.begin(),active.end(),[&](auto& p){return p.release==active[0].release;});
+    }
+    static bool is_released(const Packet& p) { return p.release!=0; }
     struct Event {
         R at;
         Kind kind;
@@ -104,9 +110,22 @@ class World {
         auto offer=[&](R at,Kind k,int i,int j=-1) {
             if(at>=now && (at<e.at||(at==e.at&&k<e.kind))) e={at,k,i,j};
         };
+        for(int k=0;k<int(encounters.size());++k) offer(encounters[k].at,Downstream,k);
         std::vector<Box> points,swept;
         for(auto& c:cells) points.push_back(Box::ball(c.x,0));
         BVH tree(points);
+        for(int i=0;i<int(recoils.size());++i) {
+            auto& p=recoils[i];
+            offer(std::max(now,p.expiry()),MetricExpire,i);
+            if(cells.empty()) continue;
+            tree.each(bounds(p,end),[&](int j){
+                auto& c=cells[j];
+                if(!c.external(p)) return;
+                R at=p.born+sqrt((p.start-c.x).norm2());
+                if(at==c.parents.front().frozen && p.id<c.id) return;
+                offer(at,MetricHit,i,j);
+            });
+        }
         for(int i=0;i<int(active.size());++i) {
             auto& p=active[i];
             offer(std::max(now,p.expiry()),Expire,i);
@@ -135,6 +154,7 @@ class World {
             pairs.each(swept[i],[&](int j){
                 if(j<=i) return;
                 auto& b=active[j];
+                if(a.release && a.release==b.release) return;
                 R d=sqrt((a.start-b.start).norm2());
                 if(abs(a.peak(now)-b.peak(now))>=d+a.width+b.width) return;
                 R t0=(d+a.born+b.born)/2;
@@ -144,8 +164,50 @@ class World {
         }
         return e;
     }
+    // Bound two overlapping wavefronts in their continuous distance
+    // coordinates. The triangle inequality and law of cosines bound each
+    // directional gain without evaluating a single carrier cycle.
+    bool pair_below(R at) const {
+        const auto& a=active[0]; const auto& b=active[1];
+        V baseline=b.start-a.start;
+        R separation=sqrt(baseline.norm2());
+        double d=double(separation);
+        if(!(d>1e-5 && d<1e4)) return false;
+        struct Shell { double peak,width,amplitude,axis; };
+        auto shell=[&](const Packet& p,int sense) {
+            return Shell{double(p.peak(at)),double(p.width),double(p.bound()),
+                         double(sense*p.dir.dot(baseline)/separation)};
+        };
+        auto A=shell(a,1),B=shell(b,-1);
+        if(std::min(A.width,B.width)<1e-6 || std::max(A.peak,B.peak)>1000.) return false;
+        auto upper=[&](const Shell& s,double lo,double hi,double other_lo,double other_hi){
+            double u=(std::clamp(s.peak,lo,hi)-s.peak)/s.width;
+            double v=std::max(0.,1-u*u);
+            double x0=(d*d+lo*lo-other_hi*other_hi)/(2*d);
+            double x1=(d*d+hi*hi-other_lo*other_lo)/(2*d);
+            double x=std::clamp(0.,x0,x1);
+            double side=std::sqrt(std::max(0.,hi*hi-x*x));
+            double projection=std::max(x0*s.axis,x1*s.axis)+side*std::sqrt(std::max(0.,1-s.axis*s.axis));
+            double back=std::max(0.,lo-projection);
+            return s.amplitude*v*v*v*std::exp(-4.5*u*u)*0.42/std::sqrt(0.42*0.42+lo*lo+3*back*back);
+        };
+        auto reject=[&](auto&& self,double l,double h,double m,double n,int depth)->bool {
+            if(h+n<d-1e-11||l>n+d+1e-11||m>h+d+1e-11) return true;
+            if(upper(A,l,h,m,n)+upper(B,m,n,l,h)<double(threshold)-1e-6) return true;
+            if(depth==0) return false;
+            if(h-l>=n-m) {
+                double mid=(h+l)/2;
+                return self(self,l,mid,m,n,depth-1)&&self(self,mid,h,m,n,depth-1);
+            }
+            double mid=(m+n)/2;
+            return self(self,l,h,m,mid,depth-1)&&self(self,l,h,mid,n,depth-1);
+        };
+        return reject(reject,std::max(0.,A.peak-A.width),double(a.radius(at)),
+                      std::max(0.,B.peak-B.width),double(b.radius(at)),16);
+    }
     Peak find_peak(R at) const {
         if(active.size()<2) return {};
+        if(active.size()==2 && pair_below(at)) return {};
         // While a wave's peak has not yet left its source, the value
         // there bounds its envelope everywhere. Reject once per event.
         double ceiling=0.;
@@ -160,8 +222,12 @@ class World {
         for(auto& p:active) boxes.push_back(bounds(p,at));
         BVH tree(boxes);
         Peak best;
+        std::vector<V> attempted;
         auto attempt=[&](V x) {
             if(best.magnitude>=threshold) return;
+            for(auto& seed:attempted) if(same_point(seed,x)) return;
+            if(attempted.size()<32) attempted.push_back(x);
+            for(auto& p:active) if(!p.eligible(x)&&p.contains(x,at)) return;
             auto jet=sample(active,x,at,1);
             if(jet.count<2) return;
             int sign=jet.value<0?-1:1;
@@ -182,7 +248,8 @@ class World {
             }
             for(int direction:{sign,-sign}) {
                 auto q=refine(active,x,at,direction);
-                if(q.magnitude>best.magnitude) best=q;
+                if(q.magnitude>best.magnitude && std::none_of(active.begin(),active.end(),
+                    [&](auto& p){return !p.eligible(q.x)&&p.contains(q.x,at);})) best=q;
                 if(best.magnitude>=threshold) break;
             }
         };
@@ -191,6 +258,7 @@ class World {
             tree.each(boxes[i],[&](int j){
                 if(j<=i||best.magnitude>=threshold) return;
                 auto& b=active[j];
+                if(a.release && a.release==b.release) return;
                 V delta=b.start-a.start;
                 R d=sqrt(delta.norm2()),ra=a.peak(at),rb=b.peak(at);
                 if(d>=a.radius(at)+b.radius(at)||abs(ra-rb)>=d+a.width+b.width) return;
@@ -338,9 +406,11 @@ class World {
         return e;
     }
     Event predict() const {
-        bool no_overlap=separated();
-        bool burst=!no_overlap && coherent_burst();
-        bool pair=!no_overlap && matching();
+        if(active.empty()) return next(recoils.front().expiry(),true);
+        bool no_overlap=one_release()||separated();
+        bool has_release=std::any_of(active.begin(),active.end(),is_released);
+        bool burst=!no_overlap && !has_release && coherent_burst();
+        bool pair=!no_overlap && !has_release && matching();
         bool skip=no_overlap || (!burst && below_threshold());
         R end=active.front().expiry();
         if(!skip && !pair && !burst) {
@@ -348,14 +418,14 @@ class World {
             for(auto& p:active) end=std::max(end,p.expiry());
         }
         Event e=next(end,skip||burst||pair);
-        if(skip) return e;
+        if(skip || e.at==now) return e;
         if(burst) {
             R sum=0;
             for(auto& p:active) sum+=p.tones[0].amp;
             return sum<threshold?e:common_front(e,sum);
         }
         if(pair) return common_front(e);
-        if(active.size()<2||e.at==now) return e;
+        if(active.size()<2 || one_release()) return e;
         auto q=find_peak(e.at);
         if(q.magnitude<threshold) return e;
         R lo=now,hi=e.at;
@@ -368,47 +438,97 @@ class World {
         if(hi<e.at||e.kind==Probe) return {hi,Nucleate,-1,-1,q};
         return e;
     }
+    bool allowed(V x) const {
+        int count=0;
+        for(auto& p:active) if(p.contains(x,now)) {
+            if(!p.eligible(x)) return false;
+            ++count;
+        }
+        return count>=2;
+    }
     void collapse(Peak q) {
+        if(!allowed(q.x)) throw std::logic_error("Invalid collapse support");
         Cell c{++serial,q.x,q.sign,q.magnitude*q.sign,{}};
         std::erase_if(active,[&](const Packet& p) {
             if(!p.contains(q.x,now)) return false;
-            c.parents.push_back({p,now});
+            c.parents.push_back(compress(p,now));
             return true;
         });
-        if(c.parents.size()<2) throw std::logic_error("Collapse requires distinct packets");
+        auto wave=snap_back(c,++serial,now);
+        if(wave.energy!=0) recoils.push_back(std::move(wave));
         cells.push_back(std::move(c)); ++formed;
+        std::erase_if(encounters,[&](const Encounter& e){
+            return std::none_of(active.begin(),active.end(),[&](auto& p){return p.release==e.group;});
+        });
     }
-    void stimulate(int i,int j) {
-        auto& p=active[i];
-        auto& c=cells[j];
-        Packet out{++serial,c.x,p.dir,now,p.width,{}};
-        V net;
-        R screen=c.field({});
-        R shift=screen/(8*(1+abs(screen)));
-        auto transport=[&](const Packet& a,R extra) {
-            for(auto t:a.tones) {
-                net=net+t.momentum;
-                t.phase=mod1(t.phase+extra);
-                t.amp*=a.gain(c.x);
-                out.tones.push_back(t);
-            }
-        };
-        transport(p,shift);
-        for(auto& parent:c.parents) transport(parent.packet,0);
-        if(net.norm2()>0) out.dir=net.unit();
-        active[i]=std::move(out);
+    void stimulate(int i,int j,bool metric=false) {
+        Cell c=std::move(cells[j]);
         cells.erase(cells.begin()+j);
+        // The incoming metric shell transmits through the point. It retains
+        // its energy and can stimulate a different point on its next crossing.
+        // An ordinary trigger scatters once as an independent outgoing packet.
+        const Id group=++serial;
+        if(!metric) {
+            auto& trigger=active[i];
+            trigger.start=c.x;
+            trigger.born=now;
+            trigger.release=group;
+        }
+        // Use a common retarded-time reference. Equal paths retain their
+        // original launch phases. Unequal paths retain the differential lag.
+        const auto& ref=c.parents.front();
+        R reference=ref.packet.lag(c.x,ref.frozen);
+        for(auto& parent:c.parents) {
+            R delay=parent.packet.lag(c.x,parent.frozen)-reference;
+            Packet p=std::move(parent.packet);
+            p.start=c.x;
+            p.born=now;
+            p.release=group;
+            p.energy=parent.retained;
+            for(auto& tone:p.tones) {
+                tone.phase=mod1(tone.phase+delay/tone.lambda);
+                tone.amp*=parent.amplitude_scale;
+            }
+            active.push_back(std::move(p));
+        }
         ++released;
+        if(auto e=downstream(active,group,now)) encounters.push_back(*e);
+    }
+    void expire(int index,bool metric) {
+        auto& packets=metric?recoils:active;
+        escaped+=packets[index].energy;
+        packets.erase(packets.begin()+index);
+        ++culled;
+    }
+    void check_front(int index) {
+        auto e=encounters[index];
+        encounters.erase(encounters.begin()+index);
+        int members=0;
+        for(auto& p:active) if(p.release==e.group && p.contains(e.x,now)) ++members;
+        if(members<2 || !allowed(e.x)) return;
+        auto f=sample(active,e.x,now,1);
+        if(f.count>=2 && abs(f.value)>=threshold)
+            collapse({e.x,abs(f.value),f.value<0?-1:1});
     }
 public:
     R now{};
-    std::vector<Packet> active;
+    std::vector<Packet> active,recoils;
     std::vector<Cell> cells;
     Id formed=0,released=0,culled=0;
+    Energy injected{},escaped{};
+    Energy accounted() const {
+        Energy e=escaped;
+        for(auto& p:active) e+=p.energy;
+        for(auto& p:recoils) e+=p.energy;
+        for(auto& c:cells) e+=c.stored;
+        return e;
+    }
     struct Metric { R field,curvature,stretch; };
     Metric metric(V x) const {
         R f=sample(active,x,now,1).value;
         for(auto& c:cells) f+=c.field(x-c.x);
+        for(auto& p:recoils) if(p.contains(x,now))
+            for(auto& t:p.tones) f+=t.amp*p.envelope(x,now)*cos(tau*p.phase(t,x,now));
         R k=f/(threshold+abs(f));
         return {f,k,1+k/4};
     }
@@ -416,7 +536,10 @@ public:
         if(lambda<=0||width<=0||amp<=0) throw std::invalid_argument("Nonpositive source parameter");
         dir=dir.unit();
         Id id=++serial;
-        active.push_back({id,origin,dir,now,width,{{lambda,amp,mod1(phase),dir*(h/lambda),id}}});
+        Energy energy=units(amp*amp);
+        if(energy<=0) throw std::invalid_argument("Energy below accounting precision");
+        active.push_back({id,origin,dir,now,width,{{lambda,amp,mod1(phase),dir*(h/lambda),id}},energy});
+        injected+=energy;
         // The newly born shell has exactly zero field now. It can only
         // cause an immediate event if a cell is located at this source.
         prediction.reset();
@@ -431,8 +554,10 @@ public:
         for(;;) {
             Event e=next(now);
             if(e.kind==Hit) { stimulate(e.i,e.j); continue; }
-            if(e.kind==Expire) { active.erase(active.begin()+e.i); ++culled; continue; }
-            if(separated() || below_threshold()) return;
+            if(e.kind==MetricHit) { stimulate(e.i,e.j,true); continue; }
+            if(e.kind==Expire || e.kind==MetricExpire) { expire(e.i,e.kind==MetricExpire); continue; }
+            if(e.kind==Downstream) { check_front(e.i); continue; }
+            if(one_release() || separated() || below_threshold()) return;
             auto q=find_peak(now);
             if(q.magnitude<threshold) return;
             collapse(q);
@@ -441,7 +566,7 @@ public:
     void advance(R travel) {
         if(travel<0) throw std::invalid_argument("Negative travel");
         R end=now+travel;
-        while(now<end && !active.empty()) {
+        while(now<end && (!active.empty() || !recoils.empty())) {
             if(!prediction) prediction=predict();
             if(prediction->at>end) break;
             Event e=*prediction;
@@ -449,7 +574,9 @@ public:
             now=e.at;
             if(e.kind==Probe) continue;
             if(e.kind==Hit) stimulate(e.i,e.j);
-            if(e.kind==Expire) { active.erase(active.begin()+e.i); ++culled; }
+            if(e.kind==MetricHit) stimulate(e.i,e.j,true);
+            if(e.kind==Expire || e.kind==MetricExpire) expire(e.i,e.kind==MetricExpire);
+            if(e.kind==Downstream) check_front(e.i);
             if(e.kind==Nucleate) collapse(e.peak);
             settle();
         }

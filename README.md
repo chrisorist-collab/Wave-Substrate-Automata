@@ -2,19 +2,22 @@
 
 A continuous-space wave and point-cell experiment for Godot 4. A native C++20 extension owns the field. A 3840 × 2160 optical pass reads snapshots and renders them through nine selectable detectors.
 
-![Native sensor reading at the crest of one finite green pulse](docs/observatory.png)
+![Arrival of the recoil from a two-pulse collapse](docs/observatory.png)
 
 ## Play on Windows x64
 
 Extract the entire archive first. Double-click **Play.cmd**, or import **project.godot** into Godot 4.4+ and press **F5**. The included x64 DLL was tested in standard Godot 4.7.2. The launcher checks GODOT4, PATH, then D:\GameDev\Tools. You can also drop the engine executable on the launcher. For a fresh command-line checkout, run the engine once with `--headless --import` in the project directory before running it normally.
 
-The sensor starts black. **Click once** inside the sensor to launch a finite pulse from the origin. The clock runs by default. At the initial 3.048 m standoff and 0.70 m per wall second the leading edge arrives after **4.35 seconds**, the envelope peaks after **4.55 seconds**, and the trailing edge clears after **4.75 seconds**. Very low amplitudes round to black. A pulse can still be traveling away after the sensor has gone dark. The ARRIVAL readout is model time to the centre of a stationary, unobstructed detector.
+The sensor starts black. **Click once** inside the sensor to launch a finite pulse from the clicked location on the camera-facing plane through world zero. The clock runs by default. For a centre click at the initial 3.048 m standoff and 0.70 m per wall second the leading edge arrives after **4.35 seconds**, the envelope peaks after **4.55 seconds**, and the trailing edge clears after **4.75 seconds**. Very low amplitudes round to black. A pulse can still be traveling away after the sensor has gone dark. The ARRIVAL readout is model time to the centre of a stationary, unobstructed detector.
 
-The preview above was paused at the envelope peak. Fine, moving interference fringes can change rapidly. Pause with Space and use F12 to save a HUD-free 4K exposure.
+The preview above was paused at the arrival of a metric recoil. Fine, moving interference fringes can change rapidly. Pause with Space and use F12 to save a HUD-free 4K exposure.
 
 ### Try a cell
 
-Press C to clear. Pause, then click twice at the same point with the same settings. Resume and watch the cell count. Once a cell has formed, a **third, separate click** stimulates it. The cell disappears and the release count becomes one. A single released packet cannot collapse on its own. The sign of a threshold crossing depends on the instantaneous carrier phase.
+1. Clear with **C**, pause with **Space**, and click twice at the same point near the centre at 550 nm.
+2. Resume. Two pulses lock into a dark cell. A single spherical recoil travels to the sensor. Look for **RECOIL AT SENSOR** about 4.7 seconds after resuming. The release count stays zero.
+3. Click the same location again. The third pulse stimulates the cell. The parents resume with their separate orientations. If their combined field reaches threshold beyond the old core, a new cell forms downstream and emits a new recoil. Use **Full spectrum** to observe secondary wavelengths.
+4. Other cells can be stimulated by a passing recoil. A cell cannot stimulate itself with its own recoil.
 
 ### Set a wavelength
 
@@ -22,7 +25,7 @@ Click the numerical box. Bare numbers are metres. Examples include `1.616e-35`, 
 
 | Input | Effect |
 | --- | --- |
-| Left click, including Shift-click | One finite pulse aimed from world zero at the selected physical pixel |
+| Left click, including Shift-click | One finite pulse from the clicked world location, aimed along the pixel ray |
 | Right drag | Rotate the detector plane |
 | W A S D / Q E / Z X | Translate, descend or rise, roll |
 | Shift while moving / R | Move faster / restore the 3.048 m view |

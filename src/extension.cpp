@@ -28,9 +28,9 @@ void* create(void*) {
 void destroy(void*,void* world) { delete static_cast<World*>(world); }
 
 std::vector<double> snapshot(const World& w,V eye={}) {
-    std::vector<double> data{double(w.now),double(w.active.size()),double(w.cells.size()),
+    std::vector<double> data{double(w.now),double(w.active.size()+w.recoils.size()),double(w.cells.size()),
         double(w.formed),double(w.released),double(w.culled)};
-    data.reserve(6+14*(w.active.size()+w.cells.size()));
+    data.reserve(6+14*(w.active.size()+w.recoils.size()+w.cells.size()));
     V previous{};
     R distance{};
     bool have_distance=false;
@@ -50,6 +50,7 @@ std::vector<double> snapshot(const World& w,V eye={}) {
         }
     };
     for(auto& p:w.active) encode(p,w.now,p.start,p.width,0,p.id,0);
+    for(auto& p:w.recoils) encode(p,w.now,p.start,p.width,0,p.id,1);
     for(auto& c:w.cells) for(auto& a:c.parents)
         encode(a.packet,a.frozen,c.x,core,c.sign,c.id,c.peak);
     return data;
@@ -90,6 +91,15 @@ void invoke(void*,void* world,const void* const* args,GDExtensionInt n,
     try {
         if(n==1) {
             double travel=number(0);
+            if(travel==-2) {
+                Energy mobile=0,stored=0,radiated=0;
+                for(auto& p:w.active) mobile+=p.energy;
+                for(auto& c:w.cells) stored+=c.stored;
+                for(auto& p:w.recoils) radiated+=p.energy;
+                output(ret,{double(amount(w.injected)),double(amount(mobile)),double(amount(stored)),
+                            double(amount(radiated)),double(amount(w.escaped)),double(amount(w.injected-w.accounted()))},err);
+                return;
+            }
             if(travel==-1) w=World{};
             else w.advance(travel);
         } else if(n==3) {
@@ -100,6 +110,9 @@ void invoke(void*,void* world,const void* const* args,GDExtensionInt n,
             w.advance(number(0));
             output(ret,snapshot(w,eye),err);
             return;
+        } else if(n==8) {
+            w.inject(number(0),{number(1),number(2),number(3)},number(4),
+                     {number(5),number(6),number(7)});
         } else if(n==5 || n==6) {
             w.inject(number(0),{number(1),number(2),number(3)},number(4),{},half_width,n==6?number(5):1.);
         } else if(n!=0) throw std::invalid_argument("Unsupported exchange argument count");

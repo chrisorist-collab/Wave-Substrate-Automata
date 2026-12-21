@@ -5,6 +5,8 @@ const HUD = preload("res://scripts/hud.gd")
 const SENSOR := Vector2i(3840, 2160)
 const DISPLAY := Vector2(1440, 810)
 const PITCH := 0.000009375
+const FOCAL_LENGTH := 0.032
+const MIN_DEPTH := 0.05
 const SPEED := 0.7 # metres of light travel per wall second
 var world = ClassDB.instantiate("WaveWorld")
 var spectrum = Spectrum.new()
@@ -54,6 +56,8 @@ func _ready() -> void:
 	clear_field()
 
 func reset_view() -> void:
+	camera.keep_aspect = Camera3D.KEEP_HEIGHT
+	camera.fov = rad_to_deg(2.0*atan(0.02025/(2.0*FOCAL_LENGTH)))
 	camera.transform = Transform3D(Basis.IDENTITY, Vector3(0,0,3.048))
 	velocity = Vector3.ZERO
 
@@ -66,10 +70,22 @@ func pixel_at(pos: Vector2) -> Vector3:
 	var offset := (pixel - Vector2(SENSOR)*0.5)*PITCH
 	return camera.transform * Vector3(offset.x,-offset.y,0.0)
 
+func click_ray(pos: Vector2) -> Vector3:
+	var pixel := (pos * Vector2(SENSOR) / DISPLAY).floor() + Vector2(0.5,0.5)
+	var offset := (pixel - Vector2(SENSOR)*0.5)*PITCH
+	return (camera.basis*Vector3(offset.x,-offset.y,-FOCAL_LENGTH)).normalized()
+
+func injection_at(pos: Vector2) -> Vector3:
+	var forward := -camera.basis.z
+	var ray := click_ray(pos)
+	var depth := -camera.position.dot(forward)
+	if depth <= 0.0: depth = MIN_DEPTH
+	return camera.position + ray*(depth / ray.dot(forward))
+
 func emit_at(pos: Vector2) -> void:
-	var d := pixel_at(pos).normalized()
-	if d.is_zero_approx(): d = -camera.basis.z
-	world.exchange(wavelength,d.x,d.y,d.z,phase)
+	var d := click_ray(pos)
+	var x := injection_at(pos)
+	world.exchange(wavelength,d.x,d.y,d.z,phase,x.x,x.y,x.z)
 	refresh()
 
 func set_detector(index: int) -> void:
@@ -91,6 +107,7 @@ func refresh(travel := 0.0) -> void:
 	var last_cell := -1.0
 	var remaining := INF
 	var crossing := false
+	var metric_crossing := false
 	# Outside the sensor's circumscribed disk no pixel can intersect this shell.
 	# Keep cells as metric records even when their original wavelengths are hidden.
 	var responses := {}
@@ -108,11 +125,14 @@ func refresh(travel := 0.0) -> void:
 		var observed := state[i+7]/maxf(rate,1e-30)
 		var rgb: Vector3 = spectrum.response(observed,detector)
 		if rgb == Vector3.ZERO: continue
-		if absf(lag) < width: crossing = true
+		if absf(lag) < width:
+			crossing = true
+			if state[i+12] == 1.0: metric_crossing = true
 		rows.push_back(i)
 		responses[i] = rgb
 	status = "DARK"
-	if crossing: status = "PULSE AT SENSOR"
+	if metric_crossing: status = "RECOIL AT SENSOR"
+	elif crossing: status = "PULSE AT SENSOR"
 	elif is_finite(remaining): status = "ARRIVAL   %.3f ns" % (remaining/0.299792458)
 	elif state[2] > 0: status = "CELL STORED"
 	# No light means a zero texture. Clear on transition, then reuse it
@@ -140,7 +160,7 @@ func refresh(travel := 0.0) -> void:
 		var last := j+1 == all_rows.size() or state[all_rows[j+1]+7] != w
 		image.set_pixel(1,j,Color(state[i+4],state[i+5],state[i+6],w))
 		image.set_pixel(2,j,Color(rgb.x,rgb.y,rgb.z,state[i+8]))
-		image.set_pixel(3,j,Color(state[i+9],float(last),0.0,state[i+13]))
+		image.set_pixel(3,j,Color(state[i+9],float(last),state[i+12],state[i+13]))
 	if texture == null or all_rows.size() != row_count:
 		texture = ImageTexture.create_from_image(image)
 		optical.set_shader_parameter("records",texture)

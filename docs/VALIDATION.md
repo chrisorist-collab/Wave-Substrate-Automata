@@ -1,17 +1,19 @@
-# Verification record
+# Cascade verification
 
-Windows x64, MSVC 14.52, Boost 1.87.0, standard Godot 4.7.2, Compatibility renderer on an NVIDIA RTX 5080.
+Built with Windows x64, MSVC 14.52 and Boost 1.87.0. The Godot 4.7.2 checks used the local Forward+ D3D12 configuration on an RTX 5080.
 
-| Test | Assertions exercised |
+| Check | Result |
 | --- | --- |
-| build.cmd / tests/physics.cpp | Causal shell before, at and after transit at Planck, green and horizon wavelengths. Stable signed cells, one swept contact, 200 further advances without recurrence, expiration, momentum, common-source cancellation, delayed cell in a wake and identical sliced event timing. |
-| tests/integration.gd | Scientific notation and all requested units, invalid and out-of-range text, native observer reference, cell release, full reset. |
-| tests/sensor.gd | Mouse routing, Shift-click emits once, entry focus, Enter and Escape, editing through refresh, preset and slider synchronization, physical corner position, 4K pre-arrival darkness, peak fringes, tilt response, post-passage darkness, all nine band checks, opposite-phase cancellation, passive dark cell, empty state after clear. |
+| Native signed collapse | Passed for Planck, green and horizon inputs. A single pulse and a subthreshold pair remain uncollapsed. Two spatially separated sources can also nucleate a cell. |
+| Parent vectors | Two orthogonal parents retain their individual directions through release. A third packet triggers them. A fourth advances the resulting cell again. |
+| Compression and recoil | The default two-parent recoil is isotropic at 550 nm. A stronger collapse increases both wavelength and amplitude in the same ratio. The originating cell rejects its own recoil. |
+| Secondary contacts | Two cells a metre apart were formed at different times. The later recoil released the earlier cell. Its parents nucleated downstream. The long-run simulation accounted for all energy after the cascade ended. |
+| Energy | Exact integer totals matched after collapse, stimulation, downstream formation and expiry, including escaped energy. The bridge reports a zero energy residual. |
+| Mouse placement | Off-centre left and right clicks produce different positions. Translation, rotation, roll and the forward fallback plane were checked. |
+| GPU | 4K readback showed black before arrival, visible recoil at the pulse peak with one stored cell and zero releases, and black after passage. Nine bands, opposite phase cancellation, input focus, clear and single-click live playback passed. |
 
-The GPU test advances the native model directly at selected times, waits for frame_post_draw and reads the 3840 × 2160 texture. The README preview is the presentation window at 3.188 m of light travel, including HUD. At the default 0.70 m/s playback rate this is about 4.55 wall seconds after injection.
+The README image is the HUD during recoil arrival. The test reads the underlying 3840 × 2160 sensor independently of that presentation.
 
-## Audit findings
+The 600-frame crossing workload from PERFORMANCE.md averaged 3.031 ms per frame with a 4.821 ms 99th percentile after this change. It keeps all 100 weak pulses on the sensor and avoids collapse. The ordinary spatial solver remains more expensive. A standalone 2 m advance of two 550 nm sources at ±0.1 m on x, both aimed down −z, took about 126 ms including the collapse. At 0.9 m separation the non-colliding case took about 0.2 ms. Heavy threshold searches can still interrupt 60 FPS playback.
 
-The old shader integrated every visible packet along a perspective ray and added analytic display contours. Startup injected three example waves. A modified click could emit a pair. A multi-tone release could qualify for collapse without another packet, and contact treated a point anywhere inside a support as an incoming front. The current model removes the demonstration injections and contour code, evaluates a finite retarded field at each detector coordinate, tests leading edges, and separates packet identity from tone count.
-
-The tests do not establish exact global peak coverage, arbitrary-precision GPU evaluation, dense-scene frame rates or calibrated physical optics. See MATH_MODEL.md for the numerical choices.
+These checks do not establish global extremum coverage or calibrated physical optics. The two-core exclusion, compression law, energy normalization and first downstream search direction are explicit modeling choices in MATH_MODEL.md.

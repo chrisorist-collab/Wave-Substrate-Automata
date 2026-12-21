@@ -19,6 +19,7 @@ float delay(vec3 source, vec3 ray, float distance_to_pixel) {
 	for(int i=0; i<cell_count; i++){
 		vec4 cell = row(i,0);
 		vec3 d = cell.xyz-source;
+		if(dot(d,d)==0.0) continue;
 		float z = dot(d,ray);
 		vec3 b = d-z*ray;
 		float h2 = cell.w*cell.w-dot(b,b);
@@ -74,14 +75,16 @@ void fragment(){
 		vec4 src = row(i,0); // origin, pulse half-width
 		vec4 axis = row(i,1); // direction, physical wavelength
 		vec4 spec = row(i,2); // linear tristimulus response, amplitude
-		vec4 info = row(i,3); // centre phase, end-of-group, reserved, centre lag
+		vec4 info = row(i,3); // centre phase, end-of-group, metric recoil, centre lag
 		if(!shared_origin) {
 			geometry(src.xyz,delta,local,r,shift,footprint);
 		}
 		float u = (info.w+shift)/src.w;
 		if(abs(u)<1.0){
 			float v = 1.0-u*u;
-			float back = r-dot(axis.xyz,local);
+			// A snap-back is isotropic. Its launch point is a metric
+			// source, not a glowing object or its own foreground lens.
+			float back = info.z>0.5 ? 0.0 : r-dot(axis.xyz,local);
 			float gain = L*inversesqrt(L*L+r*r+3.0*back*back);
 			float amplitude = spec.a*gain*v*v*v*exp(-4.5*u*u);
 			// A footprint beyond Nyquist measures mean-square power.

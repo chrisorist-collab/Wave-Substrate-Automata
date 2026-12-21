@@ -11,6 +11,7 @@ Wave-Substrate-Automata/
 ├── bin/wave.dll                  Windows x64, static C++ runtime
 ├── src/
 │   ├── field.hpp                 precision, field jets, packet, point, BVH
+│   ├── recoil.hpp                compression, energy split and downstream search
 │   ├── world.hpp                 prediction, threshold search and transfers
 │   └── extension.cpp             RefCounted WaveWorld and snapshot ABI
 ├── scenes/Observatory.tscn       application entry
@@ -38,7 +39,7 @@ One RefCounted owns a native World. The engine thread is its only writer. The cl
 
 The scheduler predicts a leading-edge hit, dispersion expiry, overlap probe or collapse and keeps that prediction across display frames. New input and topology changes invalidate it. A longest-axis median BVH indexes swept bounding spheres and a separate BVH indexes point cells. The actual region is a moving annulus in 3D. Outer boxes are conservative. The exact leading-edge time is computed from source-to-cell distance.
 
-All contributing packets are consumed at collapse. A cell stores immutable parent records and freeze times. Stimulation consumes a cell and replaces its incident packet with a single combined packet. Cell parents and incident lineages must be disjoint. A later cell inside the wake cannot collect the passing tail. There is no timer that re-arms a released bundle. Its tones count as one packet.
+At collapse the World stores each original packet with its own freeze time, volume, compression work and retained energy. src/recoil.hpp defines the volume integral, radiated share and forward extremum search. Metric shells use a separate live list. They share the cell BVH and event clock with ordinary packets. Their emitter IDs exclude immediate feedback, and they never consume themselves when they stimulate another cell. Release restores independent packets. A pending downstream event carries a group ID, a candidate position and a time. It must pass a fresh support and signed-field check to create a cell.
 
 The common two-pulse case uses a bounded temporal search. The general solver uses analytic spatial derivatives and local numerical refinement. BVH construction typically costs O(n log n). Dense interactions can generate O(n²) candidate pairs, and gradient evaluations scan active tones. Overlapping many different frequencies can stall the main thread. No physical grid or wavelength cutoff is used.
 
@@ -52,24 +53,26 @@ Use `ClassDB.instantiate("WaveWorld")` following extension import. The C ABI acc
 | exchange(x, y, z) | Read with phase and radial offset referenced to the detector centre |
 | exchange(distance) | Advance by nonnegative metres of light travel |
 | exchange(distance, x, y, z) | Advance and return one observer snapshot |
-| exchange(-1.0) | Reset state and counters |
+| exchange(-1.0) | Reset state, energy accounts, pending events and counters |
+| exchange(-2.0) | Return injected, mobile, trapped, recoil, escaped and residual energy |
+| exchange(w, dx, dy, dz, cycles, x, y, z) | Inject at the specified world point with unit amplitude |
 | exchange(w, dx, dy, dz, cycles) | Inject from the origin with unit amplitude |
 | exchange(w, dx, dy, dz, cycles, amplitude) | Inject with a specified positive amplitude |
 
-The six header fields are clock distance, active packet count, cell count, total collapses, releases and culls. Each following block of 14 doubles describes one active or frozen tone.
+The six header fields are clock distance, active packet count including recoil, cell count, total collapses, releases and culls. Each following block of 14 doubles describes one active or frozen tone.
 
 | Offset | Meaning |
 | --- | --- |
 | 0–3 | Launch point and half-width, or cell point and core radius, in metres |
 | 4–7 | Unit propagation axis xyz and wavelength in metres |
 | 8–11 | Launch amplitude, reduced reference phase in turns, sign (zero for mobile), owner ID |
-| 12–13 | Signed cell peak or zero, then reference distance minus envelope-peak radius |
+| 12–13 | Signed peak for a cell, 1 for a metric wave, 0 for ordinary light, followed by reference lag |
 
 Snapshots are expendable. The simulation never reconstructs a wave from a snapshot. A cell retains full packets, original origins, directions, birth times, per-tone amplitude, phase, wavelength, momentum, lineage and freeze time. It can reconstruct a waveform at any offset.
 
 ## Rendering and input
 
-The 3840 × 2160 SubViewport computes one measurement per pixel, independent of the presentation size. Camera3D is a pose for the detector plane. The hardware pixel pitch is 9.375 µm. The CPU click map and the GPU use the same pixel centres, local basis and inverted screen y axis. The direction sent to the emitter joins world zero to the chosen pixel. A zero-length vector falls back to the detector facing direction.
+The 3840 × 2160 SubViewport computes one measurement per pixel, independent of the presentation size. Camera3D is a pose for the detector plane. The hardware pixel pitch is 9.375 µm. The CPU click map and the GPU use the same pixel centres, local basis and inverted screen y axis. The click ray passes through a virtual projection plane 32 mm in front of the detector. It intersects the camera-facing plane through the origin. If that plane lies behind the eye or contains the eye, use a 50 mm forward plane. Both position and direction reach the native emitter.
 
 Four RGBA32F texels describe each rendering record. A unique record per cell comes first for metric integration. Active, in-band tones follow in wavelength order. A sensor-only broad phase rejects a shell farther from the centre than its half-width plus the detector half-diagonal and a conservative per-cell delay budget. This does not cull the native wave. There is a hardware limit on the height of the record texture.
 
