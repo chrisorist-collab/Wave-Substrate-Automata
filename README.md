@@ -2,30 +2,35 @@
 
 A continuous-space wave and point-cell experiment for Godot 4. A native C++20 extension owns the field. A 3840 × 2160 optical pass reads snapshots and renders them through nine selectable detectors.
 
-![Three visible calibration pulses in the field observatory](docs/observatory.png)
+![Native sensor reading at the crest of one finite green pulse](docs/observatory.png)
 
 ## Play on Windows x64
 
 Extract the entire archive first. Double-click **Play.cmd**, or import **project.godot** into Godot 4.4+ and press **F5**. The included x64 DLL was tested in standard Godot 4.7.2. The launcher checks GODOT4, PATH, then D:\GameDev\Tools. You can also drop the engine executable on the launcher. For a fresh command-line checkout, run the engine once with `--headless --import` in the project directory before running it normally.
 
-The initial view holds three calibration pulses. **Run field** advances that example. The first shot during calibration clears those pulses and runs a fresh field. The emitter and detector operate independently.
+The sensor starts black. **Click once** inside the sensor to launch a finite pulse from the origin. The clock runs by default. At the initial 3.048 m standoff and 0.70 m per wall second the leading edge arrives after **4.35 seconds**, the envelope peaks after **4.55 seconds**, and the trailing edge clears after **4.75 seconds**. Very low amplitudes round to black. A pulse can still be traveling away after the sensor has gone dark. The ARRIVAL readout is model time to the centre of a stationary, unobstructed detector.
 
-1. **Shift + click** at the centre to create two aligned 550 nm packets and a positive cell.
-2. **Click** once to release it. Watch the release count and the downstream collapse. At the default rate, the 0.22 m separation takes about 0.63 wall seconds.
-3. **C**, then **P** and **Shift + click** produce a negative cell. Switch the emitter to Planck and the detector to Full spectrum to see cross-band emission.
-4. Select **Visible light** and disable contours with **V** to inspect the visible intensity alone. A hidden packet can still change the field.
+The preview above was paused at the envelope peak. Fine, moving interference fringes can change rapidly. Pause with Space and use F12 to save a HUD-free 4K exposure.
+
+### Try a cell
+
+Press C to clear. Pause, then click twice at the same point with the same settings. Resume and watch the cell count. Once a cell has formed, a **third, separate click** stimulates it. The cell disappears and the release count becomes one. A single released packet cannot collapse on its own. The sign of a threshold crossing depends on the instantaneous carrier phase.
+
+### Set a wavelength
+
+Click the numerical box. Bare numbers are metres. Examples include `1.616e-35`, `550 nm`, `5.5e-7`, `0.55 µm`, `1 planck`, `1e26` and `2 Gpc`. Supported suffixes are m, nm, um, µm, mm, cm, km, pm, fm, am, planck, ly, pc and Gpc. Press Enter or leave the box to apply. Escape restores the previous value. Invalid or out-of-range values leave the emitter unchanged and show a warning. The slider and preset menu update on commit.
 
 | Input | Effect |
 | --- | --- |
-| Left click / Shift + click | Inject one / two waves from the world origin along the sensor ray |
-| Right drag | Look in local yaw and pitch, with no automatic camera motion |
+| Left click, including Shift-click | One finite pulse aimed from world zero at the selected physical pixel |
+| Right drag | Rotate the detector plane |
 | W A S D / Q E / Z X | Translate, descend or rise, roll |
 | Shift while moving / R | Move faster / restore the 3.048 m view |
-| Space / C / K | Hold or run / clear / restore calibration |
-| P / [ and ] | Change crest or trough / step by one nanometre |
-| H / V / F12 | Hide HUD / toggle diagnostic contours / save the native sensor PNG to Godot user data |
+| Space / C | Hold or run / clear packets, cells, pending events and counters |
+| P / [ and ] | Flip the launch phase / step by one nanometre |
+| H / F12 | Hide HUD / save the native sensor PNG in Godot user data |
 
-Clear preserves the run state. Injection while paused still resolves instantaneous contacts. Wave motion is slowed for observation. A wall second advances light by 0.35 m, or about 1.17 ns of model time.
+Clear preserves the run state. Input focus suspends keyboard shortcuts and camera motion. The selected band has no effect on the underlying simulation.
 
 ## Build and test
 
@@ -44,6 +49,6 @@ The build runs the native tests. The last test needs a graphics device and perfo
 
 ## Model and scope
 
-Read the [equations](docs/MATH_MODEL.md), [architecture and data contract](docs/ARCHITECTURE.md) and [verification notes](docs/VALIDATION.md). This is a phenomenological scalar automaton. Signed curvature, threshold energy and emission are model rules. The solver refines local extrema and can miss events. The bolometric, metric and non-visible modes are diagnostic views. The visible mode uses tabulated standard-observer color matching. No detector selection enters the dynamics.
+Read the [equations](docs/MATH_MODEL.md), [architecture and data contract](docs/ARCHITECTURE.md) and [verification notes](docs/VALIDATION.md). This is a phenomenological scalar automaton. Signed curvature, threshold energy and emission are model rules. The solver refines local extrema and can miss events. Metric delay, Doppler response and non-visible colors are model approximations. The visible mode uses tabulated standard-observer color matching. No detector selection enters the dynamics.
 
 Third-party notices are in [third_party](third_party/). The Godot ABI header retains its MIT notice, Boost uses the Boost Software License, and the observer data was extracted from Colour under BSD-3-Clause.

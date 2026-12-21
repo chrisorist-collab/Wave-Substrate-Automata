@@ -27,19 +27,19 @@ void* create(void*) {
 }
 void destroy(void*,void* world) { delete static_cast<World*>(world); }
 
-std::vector<double> snapshot(const World& w) {
+std::vector<double> snapshot(const World& w,V eye={}) {
     std::vector<double> data{double(w.now),double(w.active.size()),double(w.cells.size()),
         double(w.formed),double(w.released),double(w.culled)};
     auto encode=[&](const Packet& p,R at,V x,R r,int polarity,Id owner,R metric) {
         for(auto& t:p.tones) {
-            auto phase=p.phase(t,x,at);
+            auto phase=p.phase(t,eye,at);
             data.insert(data.end(),{double(x.x),double(x.y),double(x.z),double(r),
                 double(p.dir.x),double(p.dir.y),double(p.dir.z),double(t.lambda),
-                double(t.amp*p.gain(at)),double(phase),double(polarity),double(owner),
-                double(metric),double(at-p.born)});
+                double(t.amp),double(phase),double(polarity),double(owner),
+                double(metric),double(p.lag(eye,at))});
         }
     };
-    for(auto& p:w.active) encode(p,w.now,p.center(w.now),p.radius(w.now),0,p.id,0);
+    for(auto& p:w.active) encode(p,w.now,p.start,p.width,0,p.id,0);
     for(auto& c:w.cells) for(auto& a:c.parents)
         encode(a.packet,a.frozen,c.x,core,c.sign,c.id,c.peak);
     return data;
@@ -82,9 +82,12 @@ void invoke(void*,void* world,const void* const* args,GDExtensionInt n,
             double travel=number(0);
             if(travel==-1) w=World{};
             else w.advance(travel);
+        } else if(n==3) {
+            output(ret,snapshot(w,{number(0),number(1),number(2)}),err);
+            return;
         } else if(n==5) {
             w.inject(number(0),{number(1),number(2),number(3)},number(4));
-        } else if(n!=0) throw std::invalid_argument("Expected zero, one or five arguments");
+        } else if(n!=0) throw std::invalid_argument("Expected zero, one, three or five arguments");
         output(ret,snapshot(w),err);
     } catch(const std::exception& e) {
         std::fprintf(stderr,"WaveWorld: %s\n",e.what());

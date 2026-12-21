@@ -10,8 +10,8 @@ namespace wave {
 using R = boost::multiprecision::number<boost::multiprecision::cpp_bin_float<155>>;
 using Id = uint64_t;
 inline const R tau = boost::math::constants::two_pi<R>();
-inline const R h("6.62607015e-34"), threshold("1.30"), spread("0.16"), core("0.035");
-inline const R density_floor("1e-5"), clearance("0.22");
+inline const R h("6.62607015e-34"), threshold("1.30"), length_scale("0.42"), core("0.035");
+inline const R density_floor("1e-5"), half_width("0.14");
 inline R mod1(R x) { return x - floor(x + R(0.5)); }
 inline R sq(R x) { return x*x; }
 
@@ -31,24 +31,34 @@ struct V {
     }
 };
 struct Tone {
-    R lambda, amp, phase; // metres, field units, cycles at packet centre
+    R lambda, amp, phase; // metres, field units, cycles at envelope maximum
     V momentum;
     Id source;
 };
 struct Packet {
     Id id;
     V start, dir;
-    R born, ready, width;
+    R born, width;
     std::vector<Tone> tones;
-    V center(R s) const { return start+dir*(s-born); }
-    R radius(R s) const { return width+spread*(s-born); }
-    R gain(R s) const { R u=width/radius(s); return u*sqrt(u); }
+    R radius(R s) const { return s-born; } // leading edge
+    R peak(R s) const { return radius(s)-width; }
+    R lag(V x,R s) const { return sqrt((x-start).norm2())-peak(s); }
+    bool contains(V x,R s) const { return abs(lag(x,s))<width; }
     R bound() const { R a=0; for(auto& t:tones) a+=abs(t.amp); return a; }
     R expiry() const {
-        return born+width*(cbrt(sq(bound())/density_floor)-1)/spread;
+        return born+2*width+length_scale*bound()/sqrt(density_floor);
     }
     R phase(const Tone& t,V x,R s) const {
-        return mod1(t.phase+dir.dot(x-center(s))/t.lambda);
+        return mod1(t.phase+lag(x,s)/t.lambda);
+    }
+    R gain(V x) const {
+        V d=x-start;
+        return length_scale/sqrt(sq(length_scale)+d.norm2()+3*sq(sqrt(d.norm2())-dir.dot(d)));
+    }
+    R envelope(V x,R s) const {
+        R u=lag(x,s)/width,v=1-u*u;
+        if(v<=0) return 0;
+        return gain(x)*v*v*v*exp(-R(4.5)*u*u);
     }
 };
 struct Parent {
@@ -61,18 +71,20 @@ struct Cell {
     int sign;
     R peak;
     std::vector<Parent> parents;
-    // Pull the original waveform back to a smaller ball about the extremum.
     R field(V offset) const {
         R u=1-offset.norm2()/sq(core);
         if(u<=0) return 0;
         R f=0;
         for(auto& [p,s]:parents) {
-            V y=x+offset*(p.radius(s)/core);
-            R a=1-(y-p.center(s)).norm2()/sq(p.radius(s));
-            if(a<=0) continue;
-            for(auto& t:p.tones) f+=a*a*a*p.gain(s)*t.amp*cos(tau*p.phase(t,y,s));
+            V y=x+offset*(p.width/core);
+            for(auto& t:p.tones) f+=p.envelope(y,s)*t.amp*cos(tau*p.phase(t,y,s));
         }
         return u*u*u*f;
+    }
+    bool external(const Packet& p) const {
+        for(auto& parent:parents) for(auto& stored:parent.packet.tones)
+            for(auto& arriving:p.tones) if(stored.source==arriving.source) return false;
+        return true;
     }
 };
 struct Box {
@@ -146,26 +158,41 @@ struct Jet {
         return true;
     }
 };
-inline Jet sample(const std::vector<Packet>& packets,V x,R s,int sign,bool eligible_only=true) {
+// Radial carrier and Gaussian derivatives, multiplied by directional spreading.
+// Count distinct packets, never tones of the same released bundle.
+inline Jet sample(const std::vector<Packet>& packets,V x,R s,int sign) {
     Jet j;
     for(auto& p:packets) {
-        if(eligible_only && p.ready>s) continue;
-        V d=x-p.center(s);
-        R inv=1/sq(p.radius(s)),u=1-d.norm2()*inv;
-        if(u<=0) continue;
-        R a=p.gain(s)*sign,w=u*u*u;
-        V dw=d*(-6*u*u*inv);
+        V d=x-p.start;
+        R r=sqrt(d.norm2()), lag=r-p.peak(s),u=lag/p.width,v=1-u*u;
+        if(v<=0) continue;
+        ++j.count;
+        V radial=r==0?p.dir:d*(1/r);
+        R b=r-p.dir.dot(d),D=sq(length_scale)+r*r+3*b*b;
+        V db=radial-p.dir, gD=d*2+db*(6*b);
+        R gain=length_scale/sqrt(D);
+        V dg=gD*(-gain/(2*D));
+        R w=v*v*v*exp(-R(4.5)*u*u);
+        R l=(-9*u-6*u/v)/p.width;
+        R dl=(-9-6*(1+u*u)/(v*v))/sq(p.width);
+        R F=0,Fr=0,Frr=0;
         for(auto& t:p.tones) {
-            ++j.count;
-            R phi=tau*p.phase(t,x,s),c=a*t.amp*cos(phi),b=a*t.amp*sin(phi);
-            V k=p.dir*(tau/t.lambda);
-            j.value+=w*c;
-            j.g=j.g+dw*c-k*(w*b);
-            j.scale+=abs(a*t.amp)*(w*k.norm2()+12*inv);
-            for(int i=0;i<3;++i) for(int q=0;q<=i;++q) {
-                R dd=24*u*d[i]*d[q]*inv*inv-(i==q?6*u*u*inv:R(0));
-                j.neg[i][q]+=c*(w*k[i]*k[q]-dd)+b*(dw[i]*k[q]+k[i]*dw[q]);
-            }
+            R k=tau/t.lambda,phi=tau*mod1(t.phase+lag/t.lambda);
+            R a=sign*w*t.amp,c=a*cos(phi),sn=a*sin(phi);
+            F+=c;
+            Fr+=l*c-k*sn;
+            Frr+=(l*l+dl-k*k)*c-2*l*k*sn;
+            j.scale+=abs(a)*gain*(k*k+40/sq(p.width)+l*l);
+        }
+        j.value+=gain*F;
+        j.g=j.g+radial*(gain*Fr)+dg*F;
+        for(int i=0;i<3;++i) for(int k=0;k<=i;++k) {
+            R eye=i==k?1:0;
+            R hr=r==0?R(0):(eye-radial[i]*radial[k])/r;
+            R hD=2*eye+6*(db[i]*db[k]+b*hr);
+            R hg=gain*(3*gD[i]*gD[k]/(4*D*D)-hD/(2*D));
+            j.neg[i][k]-=gain*(Frr*radial[i]*radial[k]+Fr*hr)
+                +Fr*(dg[i]*radial[k]+dg[k]*radial[i])+F*hg;
         }
     }
     return j;

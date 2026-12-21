@@ -30,12 +30,33 @@ static func band(w: float) -> int:
 		if w < EDGES[i] or (i == 5 and w == EDGES[i]): return i
 	return 8
 
+const UNITS := {
+	"":1.0, "m":1.0, "nm":1e-9, "um":1e-6, "µm":1e-6, "μm":1e-6,
+	"mm":1e-3, "cm":1e-2, "km":1e3, "pm":1e-12, "fm":1e-15, "am":1e-18,
+	"planck":MINIMUM, "ly":9.4607304725808e15, "pc":3.0856775814913673e16,
+	"gpc":3.0856775814913673e25
+}
+
+static func parse_wave(value: String) -> float:
+	var pattern := RegEx.new()
+	pattern.compile("^(\\+?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)\\s*([a-zA-Zµμ]*)$")
+	var parts := pattern.search(value.strip_edges())
+	if not parts: return NAN
+	var suffix := parts.get_string(2).to_lower()
+	if not UNITS.has(suffix): return NAN
+	var number := parts.get_string(1).to_lower()
+	if "e" in number and absf(number.get_slice("e",1).to_int()) > 308: return NAN
+	var meters: float = number.to_float() * UNITS[suffix]
+	return meters if is_finite(meters) and meters >= MINIMUM and meters <= MAXIMUM else NAN
+
 static func format_wave(w: float) -> String:
-	if w >= 1.0e-7 and w < 1.0e-6: return "%.1f nm" % (w * 1.0e9)
-	if w >= 1.0e-6 and w < 0.001: return "%.2f µm" % (w * 1.0e6)
-	if w >= 0.001 and w < 1000.0: return "%.4f m" % w
+	if w == MINIMUM: return "1.616e-35 m"
+	if w == MAXIMUM: return "8.8e26 m"
+	if w >= 1.0e-7 and w < 1.0e-6: return String.num(w * 1e9, 9) + " nm"
+	if w >= 1.0e-6 and w < 0.001: return String.num(w * 1e6, 9) + " µm"
+	if w >= 0.001 and w < 1000.0: return String.num(w, 12) + " m"
 	var exponent := floori(log(w) / log(10.0))
-	return "%.3f × 10^%d m" % [w / pow(10.0, exponent), exponent]
+	return "%se%d m" % [String.num(w / pow(10.0, exponent), 12), exponent]
 
 func response(w: float, detector: int) -> Vector3:
 	var i := band(w)

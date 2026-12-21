@@ -13,6 +13,10 @@ var presets := OptionButton.new()
 var toggle := Button.new()
 var clear := Button.new()
 var polarity := Button.new()
+var entry := LineEdit.new()
+var invalid := false
+var committing := false
+var original := ""
 var track := HSlider.new()
 var font := SystemFont.new()
 var mono := SystemFont.new()
@@ -69,7 +73,20 @@ func setup(parent) -> void:
 	decorate(presets,Rect2(368,698,214,44),"","Set the emitter to a reference wavelength")
 	for label in Spectrum.NAMES.slice(1): presets.add_item(label)
 	presets.select(4)
-	presets.item_selected.connect(func(i): lab.wavelength = Spectrum.PRESETS[i]; sync())
+	presets.item_selected.connect(func(i): change_wave(Spectrum.PRESETS[i]))
+	add_child(entry)
+	entry.position = Vector2(614,653)
+	entry.size = Vector2(394,38)
+	entry.select_all_on_focus = true
+	entry.tooltip_text = "Metres by default. Examples: 550 nm, 5.5e-7, 1 planck, 2 Gpc"
+	entry.add_theme_font_override("font",mono)
+	entry.add_theme_font_size_override("font_size",17)
+	entry.add_theme_stylebox_override("normal",box(Color("142336")))
+	entry.add_theme_stylebox_override("focus",box(Color("142336"),7,MINT))
+	entry.add_theme_color_override("font_color",INK)
+	entry.focus_entered.connect(func(): original = entry.text; invalid = false; queue_redraw())
+	entry.focus_exited.connect(func():
+		if not committing: finish_entry(true))
 	add_child(track)
 	track.position = Vector2(614,696)
 	track.size = Vector2(394,28)
@@ -81,7 +98,7 @@ func setup(parent) -> void:
 	track.add_theme_stylebox_override("slider",box(HAIR,3))
 	track.add_theme_stylebox_override("grabber_area",box(MINT,3,MINT))
 	track.add_theme_stylebox_override("grabber_area_highlight",box(MINT,3,MINT))
-	track.value_changed.connect(func(u): lab.wavelength = Spectrum.wavelength(u); sync())
+	track.value_changed.connect(func(u): change_wave(Spectrum.wavelength(u)))
 	decorate(polarity,Rect2(1042,698,126,44),"","Initial carrier phase   •   P")
 	polarity.pressed.connect(func(): lab.phase = 0.5 - lab.phase; sync())
 	decorate(clear,Rect2(1224,698,146,44),"Clear field","Remove all packets and cells   •   C")
@@ -91,7 +108,26 @@ func setup(parent) -> void:
 	toggle.add_theme_stylebox_override("normal",box(MINT,7,MINT))
 	toggle.add_theme_color_override("font_color",Color("051c22"))
 
+func change_wave(value: float) -> void:
+	if entry.has_focus(): finish_entry(false)
+	invalid = false
+	lab.wavelength = value
+	sync()
+
+func finish_entry(commit: bool) -> void:
+	if committing: return
+	committing = true
+	invalid = false
+	if commit and entry.text != original:
+		var value := Spectrum.parse_wave(entry.text)
+		invalid = not is_finite(value)
+		if not invalid: lab.wavelength = value
+	entry.release_focus()
+	committing = false
+	sync()
+
 func sync() -> void:
+	if not entry.has_focus(): entry.text = Spectrum.format_wave(lab.wavelength)
 	presets.select(Spectrum.band(lab.wavelength)-1)
 	track.set_value_no_signal(Spectrum.position_of(lab.wavelength))
 	toggle.text = "Pause" if lab.playing else "Run field"
@@ -118,27 +154,31 @@ func _draw() -> void:
 		for y in [110,618]:
 			draw_line(Vector2(x,y), Vector2(x + (18 if x == 40 else -18),y),MUTED)
 			draw_line(Vector2(x,y), Vector2(x,y + (18 if y == 110 else -18)),MUTED)
+	var shade := Color("07111df2")
+	draw_style_box(box(shade,6),Rect2(48,118,323,61))
+	draw_style_box(box(shade,6),Rect2(1035,118,357,61))
+	draw_style_box(box(shade,8),Rect2(203,574,1034,42))
+	draw_rect(Rect2(0,766,1440,44),SURFACE)
 	draw_circle(Vector2(66,137),4,MINT if lab.playing else Color("ffc477"))
-	label(Vector2(82,142),"CALIBRATION  /  FIRST SHOT RESETS" if lab.calibration else ("LIVE" if lab.playing else "PAUSED"),14,INK,true)
-	label(Vector2(62,165),"3840 × 2160    32 mm    fov  %.1f°" % lab.camera.fov,14,MUTED,true)
-	label(Vector2(1030,142),"XYZ   %+.2f   %+.2f   %+.2f m" % [lab.camera.position.x,lab.camera.position.y,lab.camera.position.z],14,MUTED,true,HORIZONTAL_ALIGNMENT_RIGHT,344)
-	label(Vector2(1030,165),"V   CONTOURS  " + ("ON" if lab.contours else "OFF"),14,MUTED,true,HORIZONTAL_ALIGNMENT_RIGHT,344)
-	if not lab.camera.is_position_behind(Vector3.ZERO) and lab.camera.position.length()>0.001:
-		var p: Vector2 = lab.camera.unproject_position(Vector3.ZERO) * 0.375
-		if Rect2(40,110,1360,508).has_point(p):
-			for d in [Vector2.RIGHT,Vector2.UP,Vector2.LEFT,Vector2.DOWN]:
-				draw_line(p+d*6.0,p+d*15.0,Color(1,1,1,.76),1.2,true)
-			draw_circle(p,2,INK)
-	label(Vector2(60,600),"Click   Emit       Shift + click   Pair       RMB   Look       WASD   Move       Q / E   Lift       Z / X   Roll       R   Home       Space   Run / hold",15,MUTED,false,HORIZONTAL_ALIGNMENT_CENTER,1320)
+	label(Vector2(82,142),("LIVE" if lab.playing else "PAUSED")+"   /   "+lab.status,14,INK,true)
+	label(Vector2(62,165),"3840 × 2160    PHYSICAL SENSOR",14,MUTED,true)
+	label(Vector2(1030,142),"XYZ   %+.3f   %+.3f   %+.3f m" % [lab.camera.position.x,lab.camera.position.y,lab.camera.position.z],14,MUTED,true,HORIZONTAL_ALIGNMENT_RIGHT,344)
+	label(Vector2(1030,165),"FLIGHT SPEED   %.2f m/s" % lab.SPEED,14,MUTED,true,HORIZONTAL_ALIGNMENT_RIGHT,344)
+	label(Vector2(60,600),"Click   Emit pulse       RMB   Look       WASD   Move       Q / E   Lift       Z / X   Roll       R   Home       Space   Run / hold",15,MUTED,false,HORIZONTAL_ALIGNMENT_CENTER,1320)
 	draw_style_box(box(SURFACE,16),Rect2(40,642,1360,128))
 	for x in [337,1197]: draw_line(Vector2(x,666),Vector2(x,746),HAIR)
 	label(Vector2(68,681),"01  DETECTOR SPECTRUM",14,MINT,true)
 	label(Vector2(368,681),"02  EMITTER WAVELENGTH",14,MINT,true)
-	label(Vector2(614,681),Spectrum.format_wave(lab.wavelength),18,INK,true)
+
 	label(Vector2(614,743),"Planck",13,MUTED,true)
 	label(Vector2(784,743),"550 nm",13,INK,true)
 	label(Vector2(953,743),"Horizon",13,MUTED,true)
 	label(Vector2(1042,681),"PHASE",14,MUTED,true)
 	label(Vector2(1224,681),"SCENE",14,MUTED,true)
-	label(Vector2(42,796),"K   Calibration     H   Hide HUD     [ ]   ±1 nm",13,MUTED,true)
+	if invalid:
+		label(Vector2(42,796),"Invalid wavelength. Use 1.616e-35 to 8.8e26 m with a supported unit.",14,Color("ffb296"),true)
+	elif entry.has_focus():
+		label(Vector2(42,796),"Enter   Apply     Esc   Cancel     Examples   550 nm  /  1e26  /  1 planck  /  2 Gpc",14,MINT,true)
+	else:
+		label(Vector2(42,796),"H   Hide HUD     [ ]   ±1 nm     F12   Save sensor PNG",13,MUTED,true)
 	label(Vector2(850,796),"OPEN SPACE     /     36 × 20.25 mm     /     9.375 µm pitch",13,MUTED,true,HORIZONTAL_ALIGNMENT_RIGHT,546)

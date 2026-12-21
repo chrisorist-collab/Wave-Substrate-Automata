@@ -3,69 +3,151 @@ extends SceneTree
 func _initialize() -> void:
 	call_deferred("test")
 
+func click(pos: Vector2, shift := false) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.shift_pressed = shift
+	event.position = pos
+	event.pressed = true
+	root.push_input(event,true)
+	event.pressed = false
+	root.push_input(event,true)
+
+func key(code: Key) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.pressed = true
+	root.push_input(event,true)
+	event.pressed = false
+	root.push_input(event,true)
+
 func test() -> void:
 	var lab = load("res://scenes/Observatory.tscn").instantiate()
 	root.add_child(lab)
+	lab.toggle_play()
 	await process_frame
 	await RenderingServer.frame_post_draw
+	var entry: LineEdit = lab.hud.entry
 	assert(lab.sensor.size == Vector2i(3840,2160))
-	assert(lab.state[1] == 3.0)
-	assert(lab.ray_at(Vector2(720,405)).distance_to(Vector3.FORWARD)<0.001)
-	assert(lab.ray_at(Vector2(1439,405)).x>0.48)
+	assert(lab.state == PackedFloat64Array([0,0,0,0,0,0]))
+	assert(lab.pixel_at(Vector2.ZERO).distance_to(Vector3(-0.018+4.6875e-6,0.010125-4.6875e-6,3.048))<1.0e-7)
+	click(Vector2(705,672))
+	assert(entry.has_focus())
+	var pose: Transform3D = lab.camera.transform
+	for k in [KEY_SPACE,KEY_W,KEY_A,KEY_S,KEY_D,KEY_Q,KEY_E,KEY_Z,KEY_X,KEY_R,KEY_P,KEY_BRACKETLEFT,KEY_BRACKETRIGHT]:
+		key(k)
+		assert(not lab.playing and lab.phase == 0.0 and lab.wavelength == 550e-9 and lab.camera.transform == pose)
+	entry.text = "1 planck"
+	key(KEY_ENTER)
+	assert(not entry.has_focus() and lab.wavelength == lab.Spectrum.MINIMUM and lab.hud.track.value == 0.0 and lab.hud.presets.selected == 0)
+	entry.grab_focus()
+	entry.text = "1 Gpc"
+	lab.refresh()
+	assert(entry.text == "1 Gpc")
+	key(KEY_ESCAPE)
+	assert(not entry.has_focus() and lab.wavelength == lab.Spectrum.MINIMUM)
+	entry.grab_focus()
+	entry.text = "5.5e-7"
+	key(KEY_ENTER)
+	assert(lab.wavelength==550e-9 and lab.hud.presets.selected == 4)
+	entry.grab_focus()
+	entry.text = "bad"
+	key(KEY_ENTER)
+	assert(lab.wavelength==550e-9 and lab.hud.invalid and not entry.has_focus())
+	lab.hud.track.value = 1.0
+	assert(lab.wavelength == lab.Spectrum.MAXIMUM and lab.hud.presets.selected == 7)
+	lab.hud.presets.item_selected.emit(4)
+	assert(lab.wavelength == 550e-9 and lab.hud.track.value == 0.5)
+	var centre := Vector2(720,405)
+	click(centre,true)
+	assert(lab.state[1] == 1.0 and lab.state[12] > 0.99)
+	lab.world.exchange(3.0)
+	lab.refresh()
+	await RenderingServer.frame_post_draw
+	var frame: Image = lab.sensor.get_texture().get_image()
+	assert(frame.get_pixel(1920,1080).v == 0 and frame.get_pixel(42,28).v == 0)
+	lab.world.exchange(0.188)
+	lab.refresh()
+	await RenderingServer.frame_post_draw
+	frame = lab.sensor.get_texture().get_image()
+	var peak := 0.0
+	var low := 1.0
+	for x in range(80,3740,5):
+		var g := frame.get_pixel(x,1080).g
+		peak = maxf(g,peak)
+		low = minf(g,low)
+	assert(peak > 0.6 and low < 0.1)
+	assert(frame.get_pixel(1920,1080).g > 0.7)
 	var args := OS.get_cmdline_user_args()
-	if args.size():
-		root.get_texture().get_image().save_png(args[0])
-	var before: PackedFloat64Array = lab.state.duplicate()
-	for mode in 9:
-		lab.set_detector(mode)
-		assert(before == lab.world.exchange())
-		assert(lab.spectrum.band(lab.spectrum.PRESETS[maxi(0,mode-1)]) == maxi(1,mode))
-	assert(lab.spectrum.wavelength(0.5) == 550e-9)
-	lab.set_detector(5)
-	var click := InputEventMouseButton.new()
-	click.button_index = MOUSE_BUTTON_LEFT
-	click.pressed = true
-	click.shift_pressed = true
-	click.position = Vector2(720,405)
-	root.push_input(click,true)
-	assert(lab.state[2] == 1.0, "Shift-click did not reach the field")
-	click.pressed = false
-	root.push_input(click,true)
-	lab.emit_at(Vector2(720,405))
-	assert(lab.state[4] == 1.0)
-	click.position = Vector2(1290,720)
-	click.pressed = true
-	root.push_input(click,true)
-	click.pressed = false
-	root.push_input(click,true)
-	assert(lab.state.size() == 6, "Clear button did not clear the field")
-	lab.toggle_play()
-	lab.phase = 0.5
-	lab.emit_at(Vector2(720,405),true)
-	assert(lab.state[16] == -1.0)
-	lab.contours = false
-	lab.phase = 0.0
+	if args.size(): root.get_texture().get_image().save_png(args[0])
+	lab.camera.rotate_y(0.55)
+	lab.refresh()
+	await RenderingServer.frame_post_draw
+	var tilted: Image = lab.sensor.get_texture().get_image()
+	assert(tilted.get_data() != frame.get_data())
+	lab.reset_view()
+	lab.world.exchange(0.15)
+	lab.refresh()
+	await RenderingServer.frame_post_draw
+	frame = lab.sensor.get_texture().get_image()
+	assert(frame.get_pixel(1920,1080).v == 0 and frame.get_pixel(42,28).v == 0)
+	click(Vector2(1290,720))
+	assert(lab.state == PackedFloat64Array([0,0,0,0,0,0]))
 	for mode in 9:
 		lab.clear_field()
-		lab.wavelength = lab.spectrum.PRESETS[maxi(0,mode-1)]
+		lab.wavelength = lab.Spectrum.PRESETS[maxi(0,mode-1)]
 		lab.set_detector(mode)
-		lab.emit_at(Vector2(720,405))
-		await RenderingServer.frame_post_draw
-		var pixel: Color = lab.sensor.get_texture().get_image().get_pixel(1920,1080)
-		assert(pixel.v > 0.3, "No response in mode %d" % mode)
-		lab.set_detector(5 if mode != 5 else 1)
-		await RenderingServer.frame_post_draw
-		var dark: Color = lab.sensor.get_texture().get_image().get_pixel(1920,1080)
-		assert(dark.v < 0.15, "Out of band leakage in mode %d" % mode)
-	lab.contours = true
-	lab.set_detector(5)
-	lab.calibrate()
-	for i in 10:
-		await RenderingServer.frame_post_draw
-	var start := Time.get_ticks_usec()
-	for i in 30:
-		lab.state = lab.world.exchange(0.001)
+		lab.emit_at(centre)
+		lab.world.exchange(3.188)
 		lab.refresh()
+		var before: PackedFloat64Array = lab.world.exchange()
 		await RenderingServer.frame_post_draw
-	print("PASS: 4K sensor, ray mapping, detector isolation, presets, +/- pair and release. Mean frame ms: ",(Time.get_ticks_usec()-start)/30000.0)
+		frame = lab.sensor.get_texture().get_image()
+		var max_response := 0.0
+		for x in range(1920,2540,13): max_response = maxf(max_response, frame.get_pixel(x,1080).v)
+		assert(max_response>0.25, "No response in mode %d" % mode)
+		lab.set_detector(1 if mode==5 else 5)
+		await RenderingServer.frame_post_draw
+		assert(lab.sensor.get_texture().get_image().get_pixel(1920,1080).v == 0.0)
+		assert(lab.world.exchange()==before)
+	lab.clear_field()
+	lab.set_detector(5)
+	lab.wavelength = 550e-9
+	lab.emit_at(centre)
+	lab.emit_at(centre)
+	lab.world.exchange(1.0)
+	lab.refresh()
+	assert(lab.state[2]==1.0 and lab.state[4]==0)
+	await RenderingServer.frame_post_draw
+	assert(lab.sensor.get_texture().get_image().get_pixel(1920,1080).v == 0.0)
+	lab.clear_field()
+	lab.emit_at(centre)
+	lab.phase = 0.5
+	lab.emit_at(centre)
+	lab.world.exchange(3.188)
+	lab.refresh()
+	assert(lab.state[1]==2 and lab.state[2]==0)
+	await RenderingServer.frame_post_draw
+	frame = lab.sensor.get_texture().get_image()
+	assert(frame.get_pixel(1920,1080).v < 0.005 and frame.get_pixel(718,460).v < 0.005)
+	lab.clear_field()
+	lab.toggle_play()
+	await process_frame
+	assert(lab.state == PackedFloat64Array([0,0,0,0,0,0]))
+	lab.phase = 0.0
+	click(centre)
+	var start := Time.get_ticks_msec()
+	var seen := false
+	while lab.state[0]<3.38:
+		await RenderingServer.frame_post_draw
+		assert(Time.get_ticks_msec()-start<15000)
+		assert(lab.state[1]==1.0 and lab.state[2]==0.0 and lab.state[4]==0.0)
+		if lab.state[0]>3.16 and lab.state[0]<3.22 and not seen:
+			frame = lab.sensor.get_texture().get_image()
+			for x in range(1900,2350,17):
+				if frame.get_pixel(x,1080).g>0.25: seen = true
+	assert(seen)
+	await RenderingServer.frame_post_draw
+	assert(lab.sensor.get_texture().get_image().get_pixel(1920,1080).v==0.0)
+	print("PASS: focus, input, single live click, 4K arrival/departure, tilt, nine bands, dark cell and reset")
 	quit()

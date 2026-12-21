@@ -18,7 +18,9 @@ Wave-Substrate-Automata/
 │   ├── observatory.gd            sensor, camera, controller and upload
 │   ├── spectrum.gd               optical response and emitter calibration
 │   └── hud.gd                    controls, indicators and input shielding
-├── shaders/sensor.gdshader       analytic ray intervals and spectral integration
+├── shaders/
+│   ├── sensor.gdshader          direct detector sampling and metric delay
+│   └── present.gdshader          presentation-only downsampling
 ├── data/cie1931.txt              380–750 nm standard observer samples
 ├── tests/
 │   ├── physics.cpp               standalone invariant tests
@@ -32,13 +34,13 @@ Godot resource UID sidecars travel with the scripts. Local imports and compiler 
 
 ## Ownership and event flow
 
-A single simulation instance lives in a Godot RefCounted. Only the engine thread mutates it. Input supplies a wavelength in metres, a direction and a phase in cycles. The native constructor normalizes directions again at extended precision. Source IDs survive storage and re-emission. Each packet record stores its birth coordinate, birth distance, direction, initial support, eligibility time and a variable-length tone list.
+One RefCounted owns a native World. The engine thread is its only writer. The clock is light travel in metres. The observer reads immutable packed snapshots. It cannot set the world spectrum. A packet is one immutable launch record, with a unit axis, position, birth distance, half-width and variable list of tones. Each tone retains its source ID, wavelength, amplitude, launch phase and momentum.
 
-The scheduler predicts the next event up to the latest current expiry. It retains that prediction across render calls. The simulator evaluates motion directly from birth records at the requested time. It processes all earlier events, rebuilding the prediction after each change. Injection invalidates the old prediction. Swept boxes contain the complete linear centre and radius trajectories. A median-split longest-axis BVH accelerates candidate pairs and a second BVH indexes zero-radius cell points. Both trees are ephemeral, with no fixed domain or spatial sampling interval.
+The scheduler predicts a leading-edge hit, dispersion expiry, overlap probe or collapse and keeps that prediction across display frames. New input and topology changes invalidate it. A longest-axis median BVH indexes swept bounding spheres and a separate BVH indexes point cells. The actual region is a moving annulus in 3D. Outer boxes are conservative. The exact leading-edge time is computed from source-to-cell distance.
 
-For ties the scheduler uses contact, dispersion, arming, then overlap probe. A detected threshold strictly earlier than another event takes priority. Input settles contacts before checking threshold seeds. An event removes eligible supporting parents in one transaction. Stimulated emission replaces the incident packet and erases the cell before another search. The refractory distance only inhibits nucleation. Newly released packets can still encounter other cells.
+All contributing packets are consumed at collapse. A cell stores immutable parent records and freeze times. Stimulation consumes a cell and replaces its incident packet with a single combined packet. Cell parents and incident lineages must be disjoint. A later cell inside the wake cannot collect the passing tail. There is no timer that re-arms a released bundle. Its tones count as one packet.
 
-Median BVH construction typically costs O(n log n). A query can visit every object. Dense overlap can generate O(n²) pairs, and each gradient evaluation currently scans all packets and tones. The next-event cache avoids repeated predictions on clean frames. Fast paths reject empty intersections and provably subthreshold envelope bounds. No physics population cap is applied. Dense cascades can stall the engine thread. A future worker must publish immutable snapshots and order commands by model time.
+The common two-pulse case uses a bounded temporal search. The general solver uses analytic spatial derivatives and local numerical refinement. BVH construction typically costs O(n log n). Dense interactions can generate O(n²) candidate pairs, and gradient evaluations scan active tones. Overlapping many different frequencies can stall the main thread. No physical grid or wavelength cutoff is used.
 
 ## Native interface
 
@@ -46,7 +48,8 @@ Use `ClassDB.instantiate("WaveWorld")` following extension import. The C ABI acc
 
 | Call | Operation |
 | --- | --- |
-| exchange() | Read only |
+| exchange() | Read with reference point zero |
+| exchange(x, y, z) | Read with phase and radial offset referenced to the detector centre |
 | exchange(distance) | Advance by nonnegative metres of light travel |
 | exchange(-1.0) | Reset state and counters |
 | exchange(w, dx, dy, dz, cycles) | Inject from the origin |
@@ -55,20 +58,22 @@ The six header fields are clock distance, active packet count, cell count, total
 
 | Offset | Meaning |
 | --- | --- |
-| 0–3 | Centre xyz and support radius in metres |
+| 0–3 | Launch point and half-width, or cell point and core radius, in metres |
 | 4–7 | Unit propagation axis xyz and wavelength in metres |
-| 8–11 | Attenuated amplitude, reduced phase in turns, sign (zero for mobile), owner ID |
-| 12–13 | Signed cell peak or zero, then distance since packet birth at evaluation |
+| 8–11 | Launch amplitude, reduced reference phase in turns, sign (zero for mobile), owner ID |
+| 12–13 | Signed cell peak or zero, then reference distance minus envelope-peak radius |
 
 Snapshots are expendable. The simulation never reconstructs a wave from a snapshot. A cell retains full packets, original origins, directions, birth times, per-tone amplitude, phase, wavelength, momentum, lineage and freeze time. It can reconstruct a waveform at any offset.
 
 ## Rendering and input
 
-The subviewport uses 3840 × 2160 pixels regardless of the presentation window. A Camera3D supplies transforms and projection queries. The canvas shader generates corresponding perspective rays and handles all 3D integration itself. A TextureRect presents the resulting image below the HUD. Sensor records are depth ordered and sent as four RGBA32F texels per tone. These are a list of objects. No simulation field is stored on a texture. The transport uses 32-bit position and log wavelength for rendering only. The current single texture is subject to the GPU maximum texture height.
+The 3840 × 2160 SubViewport computes one measurement per pixel, independent of the presentation size. Camera3D is a pose for the detector plane. The hardware pixel pitch is 9.375 µm. The CPU click map and the GPU use the same pixel centres, local basis and inverted screen y axis. The direction sent to the emitter joins world zero to the chosen pixel. A zero-length vector falls back to the detector facing direction.
 
-A pixel shader analytically clips the ray to each ball and samples only that interval. Camera-centre ordering approximates depth for intersecting supports. Metric screens change subsequent ray directions before spectral selection. An invisible cell can therefore affect a visible packet behind it. Finite exposure, photon counting, a calibrated optical point spread function, general relativistic geodesics and global Maxwell propagation are outside this model.
+Four RGBA32F texels describe each rendering record. A unique record per cell comes first for metric integration. Active, in-band tones follow in wavelength order. A sensor-only broad phase rejects a shell farther from the centre than its half-width plus the detector half-diagonal and a conservative per-cell delay budget. This does not cull the native wave. There is a hardware limit on the height of the record texture.
 
-The display preserves 16:9. Logical mouse positions are scaled to sensor coordinates, floored and offset by half a pixel. The direction from Camera3D.project_ray_normal is sent to the emitter. Its origin remains the world zero even when the camera moves. Steering is manual. HUD buttons shield their regions from injection.
+The shader evaluates local retarded distance at the detector pixel. Only the optional metric integral samples a path through 3D space. A separate presentation shader filters the 4K output for the smaller window. The HUD and preview filter are absent from F12 captures. A true zero signal is black. No diagnostic rings, particle sprites or cell glow are drawn.
+
+The LineEdit owns keyboard interaction while focused. Its text survives frame-by-frame HUD updates. Enter commits and Escape cancels in the input handler before shortcuts. Focus loss commits once. The controller suppresses polled movement as well as discrete keys. Preset selection, slider motion and text commits synchronize through the same wavelength property. Numeric validation uses an anchored decimal grammar and binary64 metres. A presentation string is never parsed back into the simulation unless edited.
 
 ## Dependency provenance
 
