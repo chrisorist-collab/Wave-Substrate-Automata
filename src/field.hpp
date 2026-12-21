@@ -46,7 +46,8 @@ struct Packet {
     bool contains(V x,R s) const { return abs(lag(x,s))<width; }
     R bound() const { R a=0; for(auto& t:tones) a+=abs(t.amp); return a; }
     R expiry() const {
-        return born+2*width+length_scale*bound()/sqrt(density_floor);
+        static const R reach=length_scale/sqrt(density_floor);
+        return born+2*width+reach*bound();
     }
     R phase(const Tone& t,V x,R s) const {
         return mod1(t.phase+lag(x,s)/t.lambda);

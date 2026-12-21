@@ -21,6 +21,8 @@ var looking := false
 var saved_cursor := Vector2.ZERO
 var texture: ImageTexture
 var row_count := 0
+var image: Image
+var was_dark := false
 var status := "DARK"
 var velocity := Vector3.ZERO
 
@@ -29,7 +31,7 @@ func _ready() -> void:
 	assert(world != null, "Import project.godot in the editor first to register wave.gdextension")
 	sensor.size = SENSOR
 	sensor.disable_3d = true
-	sensor.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	sensor.render_target_update_mode = SubViewport.UPDATE_ONCE
 	add_child(sensor)
 	sensor.add_child(camera)
 	reset_view()
@@ -79,11 +81,11 @@ func toggle_play() -> void:
 	velocity = Vector3.ZERO
 	refresh()
 
-func refresh() -> void:
+func refresh(travel := 0.0) -> void:
 	var eye := camera.position
 	# Restore the exact initial decimal standoff at the binary64 boundary.
 	var z := 3.048 if eye.z == Vector3(0,0,3.048).z else eye.z
-	state = world.exchange(eye.x,eye.y,z)
+	state = world.exchange(travel,eye.x,eye.y,z) if travel>0.0 else world.exchange(eye.x,eye.y,z)
 	var cells: Array[int] = []
 	var rows: Array[int] = []
 	var last_cell := -1.0
@@ -113,15 +115,26 @@ func refresh() -> void:
 	if crossing: status = "PULSE AT SENSOR"
 	elif is_finite(remaining): status = "ARRIVAL   %.3f ns" % (remaining/0.299792458)
 	elif state[2] > 0: status = "CELL STORED"
+	# No light means a zero texture. Clear on transition, then reuse it
+	# until a packet actually reaches the detector.
+	if rows.is_empty() and was_dark:
+		hud.sync()
+		return
+	was_dark = rows.is_empty()
+	sensor.render_target_update_mode = SubViewport.UPDATE_ONCE
 	rows.sort_custom(func(a,b): return state[a+7] < state[b+7])
 	var all_rows: Array[int] = cells + rows
-	var image := Image.create(4,maxi(all_rows.size(),1),false,Image.FORMAT_RGBAF)
+	if image == null or image.get_height() != maxi(1,all_rows.size()):
+		image = Image.create(4,maxi(all_rows.size(),1),false,Image.FORMAT_RGBAF)
+	var common := rows.size()>1
+	var first := rows[0] if not rows.is_empty() else 0
 	for j in all_rows.size():
 		var i := all_rows[j]
 		image.set_pixel(0,j,Color(state[i],state[i+1],state[i+2],state[i+3]))
 		if j < cells.size():
 			image.set_pixel(3,j,Color(0.0,0.0,state[i+12],0.0))
 			continue
+		common = common and state[i]==state[first] and state[i+1]==state[first+1] and state[i+2]==state[first+2]
 		var w := state[i+7]
 		var rgb: Vector3 = responses[i]
 		var last := j+1 == all_rows.size() or state[all_rows[j+1]+7] != w
@@ -135,6 +148,7 @@ func refresh() -> void:
 		texture.update(image)
 	row_count = all_rows.size()
 	optical.set_shader_parameter("count",row_count)
+	optical.set_shader_parameter("shared_origin",common)
 	optical.set_shader_parameter("cell_count",cells.size())
 	optical.set_shader_parameter("detector",detector)
 	optical.set_shader_parameter("eye",eye)
@@ -157,8 +171,8 @@ func _process(dt: float) -> void:
 		camera.translate_object_local(step)
 		if playing and dt > 0.0: velocity = camera.basis*step/(dt*SPEED)
 	var running: bool = playing and state[1]>0
-	if running: world.exchange(dt*SPEED)
-	if running or move or roll or looking or last_velocity != velocity: refresh()
+	if running or move or roll or looking or last_velocity != velocity:
+		refresh(dt*SPEED if running else 0.0)
 
 func _input(e: InputEvent) -> void:
 	if hud.entry.has_focus() and e is InputEventKey:

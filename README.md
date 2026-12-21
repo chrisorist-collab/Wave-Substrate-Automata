@@ -47,6 +47,10 @@ set GODOT4=C:\path\to\Godot_v4.7.2-stable_win64.exe
 
 The build runs the native tests. The last test needs a graphics device and performs pixel readbacks. Look for PASS and check for assertion or shader errors. The current binary and launcher target Windows x64.
 
+## Performance
+
+See the [100-pulse benchmarks](docs/PERFORMANCE.md) for the simulation and rendering results, workloads and reproduction commands. If you are upgrading an existing checkout, restart Godot so it loads the new native library.
+
 ## Model and scope
 
 Read the [equations](docs/MATH_MODEL.md), [architecture and data contract](docs/ARCHITECTURE.md) and [verification notes](docs/VALIDATION.md). This is a phenomenological scalar automaton. Signed curvature, threshold energy and emission are model rules. The solver refines local extrema and can miss events. Metric delay, Doppler response and non-visible colors are model approximations. The visible mode uses tabulated standard-observer color matching. No detector selection enters the dynamics.

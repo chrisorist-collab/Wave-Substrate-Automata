@@ -51,8 +51,10 @@ Use `ClassDB.instantiate("WaveWorld")` following extension import. The C ABI acc
 | exchange() | Read with reference point zero |
 | exchange(x, y, z) | Read with phase and radial offset referenced to the detector centre |
 | exchange(distance) | Advance by nonnegative metres of light travel |
+| exchange(distance, x, y, z) | Advance and return one observer snapshot |
 | exchange(-1.0) | Reset state and counters |
-| exchange(w, dx, dy, dz, cycles) | Inject from the origin |
+| exchange(w, dx, dy, dz, cycles) | Inject from the origin with unit amplitude |
+| exchange(w, dx, dy, dz, cycles, amplitude) | Inject with a specified positive amplitude |
 
 The six header fields are clock distance, active packet count, cell count, total collapses, releases and culls. Each following block of 14 doubles describes one active or frozen tone.
 

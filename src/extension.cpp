@@ -30,13 +30,23 @@ void destroy(void*,void* world) { delete static_cast<World*>(world); }
 std::vector<double> snapshot(const World& w,V eye={}) {
     std::vector<double> data{double(w.now),double(w.active.size()),double(w.cells.size()),
         double(w.formed),double(w.released),double(w.culled)};
+    data.reserve(6+14*(w.active.size()+w.cells.size()));
+    V previous{};
+    R distance{};
+    bool have_distance=false;
     auto encode=[&](const Packet& p,R at,V x,R r,int polarity,Id owner,R metric) {
+        if(!have_distance || previous.x!=p.start.x || previous.y!=p.start.y || previous.z!=p.start.z) {
+            distance=sqrt((eye-p.start).norm2());
+            previous=p.start;
+            have_distance=true;
+        }
+        R lag=distance-p.peak(at);
         for(auto& t:p.tones) {
-            auto phase=p.phase(t,eye,at);
+            R phase=mod1(t.phase+lag/t.lambda);
             data.insert(data.end(),{double(x.x),double(x.y),double(x.z),double(r),
                 double(p.dir.x),double(p.dir.y),double(p.dir.z),double(t.lambda),
                 double(t.amp),double(phase),double(polarity),double(owner),
-                double(metric),double(p.lag(eye,at))});
+                double(metric),double(lag)});
         }
     };
     for(auto& p:w.active) encode(p,w.now,p.start,p.width,0,p.id,0);
@@ -85,9 +95,14 @@ void invoke(void*,void* world,const void* const* args,GDExtensionInt n,
         } else if(n==3) {
             output(ret,snapshot(w,{number(0),number(1),number(2)}),err);
             return;
-        } else if(n==5) {
-            w.inject(number(0),{number(1),number(2),number(3)},number(4));
-        } else if(n!=0) throw std::invalid_argument("Expected zero, one, three or five arguments");
+        } else if(n==4) {
+            V eye{number(1),number(2),number(3)};
+            w.advance(number(0));
+            output(ret,snapshot(w,eye),err);
+            return;
+        } else if(n==5 || n==6) {
+            w.inject(number(0),{number(1),number(2),number(3)},number(4),{},half_width,n==6?number(5):1.);
+        } else if(n!=0) throw std::invalid_argument("Unsupported exchange argument count");
         output(ret,snapshot(w),err);
     } catch(const std::exception& e) {
         std::fprintf(stderr,"WaveWorld: %s\n",e.what());

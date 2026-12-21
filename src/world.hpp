@@ -1,6 +1,8 @@
 #pragma once
 #include "field.hpp"
 #include <optional>
+#include <cmath>
+#include <limits>
 
 namespace wave {
 class World {
@@ -15,7 +17,89 @@ class World {
     std::optional<Event> prediction;
     static Box bounds(const Packet& p,R at) { return Box::ball(p.start,p.radius(at)); }
 
-    Event next(R end) const {
+    static bool same_point(const V& a,const V& b) {
+        return a.x==b.x && a.y==b.y && a.z==b.z;
+    }
+    // Shells sharing a launch point share the same retarded time s-r.
+    // Half-open emission intervals cannot start overlapping as they age.
+    bool separated() const {
+        if(active.size()<2) return true;
+        R until=active.front().born;
+        for(auto& p:active) {
+            if(!same_point(p.start,active.front().start)||p.born<until) return false;
+            until=p.born+2*p.width;
+        }
+        return true;
+    }
+    bool coherent_burst() const {
+        if(active.size()<2) return false;
+        auto& a=active.front();
+        for(auto& p:active) {
+            if(p.tones.size()!=1 || !same_point(p.start,a.start) ||
+               p.width!=a.width || p.born!=a.born ||
+               p.tones[0].lambda!=a.tones[0].lambda ||
+               p.tones[0].phase!=a.tones[0].phase) return false;
+        }
+        return true;
+    }
+    // Bound the sum of envelopes in common retarded time. Split only at
+    // actual support events and refine ambiguous intervals analytically.
+    // This is independent of carrier frequency, detector and frame rate.
+    bool below_threshold() const {
+        if(active.size()<2) return true;
+        R sum=0;
+        for(auto& p:active) sum+=p.bound();
+        if(sum<threshold) return true;
+        if(active.size()<3) return false;
+        const auto& base=active.front();
+        struct Envelope { double peak,width,amp; };
+        std::vector<Envelope> profiles;
+        std::vector<double> cuts;
+        profiles.reserve(active.size());
+        cuts.reserve(3*active.size());
+        double max_scale=0, min_width=std::numeric_limits<double>::max();
+        for(auto& p:active) {
+            if(!same_point(p.start,base.start)) return false;
+            double t=double(p.born-base.born),w=double(p.width),a=double(p.bound());
+            if(!(w>0) || !std::isfinite(t+2*w+a)) return false;
+            max_scale=std::max(max_scale,std::abs(t)+2*w);
+            min_width=std::min(min_width,w);
+            profiles.push_back({t+w,w,a});
+            cuts.insert(cuts.end(),{t,t+w,t+2*w});
+        }
+        // The absolute derivative of the window is below 4 in u.
+        // Budget for endpoint conversion, arithmetic and accumulation.
+        double guard=1e-13*double(sum)*(max_scale/min_width+profiles.size());
+        if(!(guard<0.01)) return false;
+        double limit=double(threshold)-guard;
+        std::sort(cuts.begin(),cuts.end());
+        auto end=std::unique(cuts.begin(),cuts.end());
+        auto bound=[&](auto&& self,double lo,double hi,int depth)->bool {
+            double left=0,right=0,ceiling=0,error=0;
+            for(auto& p:profiles) {
+                if(p.peak+p.width<=lo || p.peak-p.width>=hi) continue;
+                auto value=[&](double x) {
+                    double u=(x-p.peak)/p.width,v=1.-u*u;
+                    return v<=0?0.:p.amp*v*v*v*std::exp(-4.5*u*u);
+                };
+                double a=value(lo),b=value(hi);
+                left+=a; right+=b;
+                if(std::max(left,right)>=limit) return false;
+                ceiling+=std::max(a,b);
+                double span=(hi-lo)/p.width;
+                // |W''| < 24, hence linear interpolation error <= 3 span².
+                error+=3*p.amp*span*span;
+            }
+            if(std::min(ceiling,std::max(left,right)+error)<limit) return true;
+            if(depth==0) return false;
+            double mid=lo+(hi-lo)*.5;
+            return self(self,lo,mid,depth-1)&&self(self,mid,hi,depth-1);
+        };
+        for(auto i=cuts.begin()+1;i<end;++i)
+            if(!bound(bound,i[-1],*i,9)) return false;
+        return true;
+    }
+    Event next(R end,bool contacts_only=false) const {
         Event e{end,Horizon};
         auto offer=[&](R at,Kind k,int i,int j=-1) {
             if(at>=now && (at<e.at||(at==e.at&&k<e.kind))) e={at,k,i,j};
@@ -26,6 +110,7 @@ class World {
         for(int i=0;i<int(active.size());++i) {
             auto& p=active[i];
             offer(std::max(now,p.expiry()),Expire,i);
+            if(cells.empty() && contacts_only) continue;
             Box b=bounds(p,end);
             swept.push_back(b);
             tree.each(b,[&](int j){
@@ -37,7 +122,13 @@ class World {
                 if(c.external(p)) offer(arrival,Hit,i,j);
             });
         }
-        if(matching()) return e;
+        if(contacts_only || end==now) return e;
+        R B=0;
+        for(auto& p:active) {
+            R inner=std::max(R(0),p.radius(now)-2*p.width);
+            B+=p.bound()*length_scale/sqrt(sq(length_scale)+sq(inner));
+        }
+        if(B<threshold) return e;
         BVH pairs(swept);
         for(int i=0;i<int(active.size());++i) {
             auto& a=active[i];
@@ -48,12 +139,6 @@ class World {
                 if(abs(a.peak(now)-b.peak(now))>=d+a.width+b.width) return;
                 R t0=(d+a.born+b.born)/2;
                 if(t0>now) { offer(t0,Probe,i,j); return; }
-                R B=0;
-                for(auto& p:active) {
-                    R inner=std::max(R(0),p.radius(now)-2*p.width);
-                    B+=p.bound()*length_scale/sqrt(sq(length_scale)+sq(inner));
-                }
-                if(B<threshold) return;
                 offer(now+std::min(a.width,b.width)/6,Probe,i,j);
             });
         }
@@ -61,6 +146,16 @@ class World {
     }
     Peak find_peak(R at) const {
         if(active.size()<2) return {};
+        // While a wave's peak has not yet left its source, the value
+        // there bounds its envelope everywhere. Reject once per event.
+        double ceiling=0.;
+        for(auto& p:active) {
+            double u=std::max(0.,double(-p.peak(at)/p.width));
+            double v=std::max(0.,1.-u*u);
+            ceiling+=double(p.bound())*v*v*v*std::exp(-4.5*u*u);
+            if(ceiling>=double(threshold)) break;
+        }
+        if(ceiling+1.e-12*active.size()<double(threshold)) return {};
         std::vector<Box> boxes;
         for(auto& p:active) boxes.push_back(bounds(p,at));
         BVH tree(boxes);
@@ -111,9 +206,8 @@ class World {
                     }
                     seed=a.start+axis*along+side.unit()*sqrt(std::max(R(0),ra*ra-along*along));
                 }
-                R upper=0;
-                for(auto& p:active) upper+=p.bound()*p.envelope(seed,at);
-                if(upper<threshold && d==0 && a.born==b.born && active.size()==2 && ra<=0) return;
+                if(d==0 && a.born==b.born && active.size()==2 && ra<=0 &&
+                   a.bound()*a.envelope(seed,at)+b.bound()*b.envelope(seed,at)<threshold) return;
                 attempt(seed);
                 if(best.magnitude>=threshold) return;
                 attempt(a.start); attempt(b.start);
@@ -133,7 +227,7 @@ class World {
     // For two subthreshold source terms F,G, the maximum of |aF+bG| on
     // [0,1]^2 is max(|F|,|G|,|F+G|). Thus a qualifying off-source value
     // requires the same or an earlier crossing at the common launch point.
-    Event common_front(Event external) const {
+    Event common_front(Event external,R combined=0) const {
         const auto& a=active[0]; const auto& b=active[1];
         const auto& ta=a.tones[0]; const auto& tb=b.tones[0];
         R lambda=ta.lambda;
@@ -142,40 +236,62 @@ class World {
         R first=std::max(now,std::max(a.born,b.born));
         R last=std::min(external.at,std::min(a.born+2*a.width,b.born+2*b.width));
         if(last<=first) return external;
-        auto amp=[](const Packet& p,R at) {
+        // Combine identical carriers for prediction only. Actual parent
+        // packets stay intact, including all separate momentum records.
+        auto amp=[&](const Packet& p,R at) {
             R u=(at-p.born)/p.width-1,v=1-u*u;
             if(v<=0) return R(0);
-            return p.tones[0].amp*v*v*v*exp(-R(4.5)*u*u);
+            R weight=combined!=0?combined/2:p.tones[0].amp;
+            return weight*v*v*v*exp(-R(4.5)*u*u);
         };
         auto phase=[&](R at){ return mod1(ta.phase+((a.born-at)+a.width)/lambda); };
         auto evaluate=[&](R at) {
             R theta=tau*phase(at);
             return (amp(a,at)+amp(b,at)*c)*cos(theta)-amp(b,at)*sn*sin(theta);
         };
+        // Keep absolute phases and times in R. The normalized support
+        // and trigonometric bounds only prune intervals far from threshold.
+        // Re-evaluate qualifying leaves at full native precision.
+        auto estimate=[&](const Packet& p,R at) {
+            double u=double((at-p.born)/p.width-1),v=1-u*u;
+            double a=combined!=0?double(combined)*.5:double(p.tones[0].amp);
+            return v<=0?0.:a*v*v*v*std::exp(-4.5*u*u);
+        };
+        const double cosine=double(c),sine=double(sn),turn=double(tau);
+        const double limit=double(threshold)-1e-12*(1+double(combined));
         auto search=[&](auto&& self,R lo,R hi,int depth)->bool {
             auto range=[&](const Packet& p) {
-                R x=amp(p,lo),y=amp(p,hi);
-                R max_value=std::max(x,y);
-                if(lo<=p.born+p.width && hi>=p.born+p.width) max_value=p.tones[0].amp;
-                return std::pair<R,R>{std::min(x,y),max_value};
+                double x=estimate(p,lo),y=estimate(p,hi);
+                double m=std::max(x,y);
+                if(lo<=p.born+p.width && hi>=p.born+p.width)
+                    m=combined!=0?double(combined)*.5:double(p.tones[0].amp);
+                return std::pair<double,double>{std::min(x,y),m};
             };
-            auto A=range(a),B=range(b);
-            if(A.second+B.second<threshold) return false;
-            R bound=0;
-            for(R x:{A.first,A.second}) for(R y:{B.first,B.second})
-                bound=std::max(bound,x*x+y*y+2*x*y*c);
-            if(bound<sq(threshold)) return false;
+            auto A=range(a),B=combined!=0?A:range(b);
+            if(A.second+B.second<limit) return false;
+            double bound=0;
+            for(double x:{A.first,A.second}) for(double y:{B.first,B.second})
+                bound=std::max(bound,x*x+y*y+2*x*y*cosine);
+            if(bound<limit*limit) return false;
             R mid=lo+(hi-lo)/2;
             if(hi-lo<lambda/4) {
-                R change=A.second-A.first+B.second-B.first+tau*(hi-lo)*(A.second+B.second)/2/lambda;
-                if(abs(evaluate(mid))+change<threshold) return false;
+                double change=A.second-A.first+B.second-B.first+
+                    turn*double((hi-lo)/lambda)*(A.second+B.second)/2;
+                double theta=turn*double(phase(mid));
+                double value=estimate(a,mid)*std::cos(theta)+
+                    estimate(b,mid)*(cosine*std::cos(theta)-sine*std::sin(theta));
+                if(std::abs(value)+change<limit) return false;
             }
             if(depth<31) return self(self,lo,mid,depth+1)||self(self,mid,hi,depth+1);
-            R re=amp(a,mid)+amp(b,mid)*c,im=amp(b,mid)*sn;
-            R angle=(re==0 && im==0)?R(0):atan2(im,re)/tau;
+            double re=estimate(a,mid)+estimate(b,mid)*cosine,im=estimate(b,mid)*sine;
+            R angle=std::atan2(im,re)/turn;
             R near=mid+mod1(2*(phase(mid)+angle))*lambda/2;
             for(R at:{lo,mid,hi,near}) {
                 if(at<lo||at>hi) continue;
+                double theta=turn*double(phase(at));
+                double value=estimate(a,at)*std::cos(theta)+
+                    estimate(b,at)*(cosine*std::cos(theta)-sine*std::sin(theta));
+                if(std::abs(value)<limit) continue;
                 R f=evaluate(at);
                 if(abs(f)>=threshold) {
                     external={at,Nucleate,-1,-1,{a.start,abs(f),f<0?-1:1}};
@@ -194,11 +310,51 @@ class World {
             (a.start-b.start).norm2()==0 && a.bound()<threshold && b.bound()<threshold &&
             a.tones[0].lambda==b.tones[0].lambda;
     }
+    // Disconnected retarded-time intervals at a shared origin cannot
+    // exchange energy. Solve each overlapping component independently.
+    // Contacts and expiry always refer to the original world indices.
+    std::optional<Event> independent() const {
+        if(active.size()<3) return {};
+        std::vector<size_t> boundaries{0};
+        R end=active[0].born+2*active[0].width;
+        for(size_t i=1;i<active.size();++i) {
+            const auto& p=active[i];
+            if(!same_point(p.start,active[0].start)||p.born<active[i-1].born) return {};
+            if(p.born>=end) boundaries.push_back(i);
+            end=std::max(end,p.born+2*p.width);
+        }
+        if(boundaries.size()==1) return {};
+        boundaries.push_back(active.size());
+        Event e=next(active.front().expiry(),true);
+        for(size_t k=1;k<boundaries.size();++k) {
+            size_t i=boundaries[k-1],j=boundaries[k];
+            if(j-i<2) continue;
+            World group;
+            group.now=now;
+            group.active.assign(active.begin()+i,active.begin()+j);
+            auto local=group.predict();
+            if((local.kind==Nucleate||local.kind==Probe) && local.at<e.at) e=local;
+        }
+        return e;
+    }
     Event predict() const {
-        R end=now;
-        for(auto& p:active) end=std::max(end,p.expiry());
-        Event e=next(end);
-        if(matching()) return common_front(e);
+        bool no_overlap=separated();
+        bool burst=!no_overlap && coherent_burst();
+        bool pair=!no_overlap && matching();
+        bool skip=no_overlap || (!burst && below_threshold());
+        R end=active.front().expiry();
+        if(!skip && !pair && !burst) {
+            if(auto result=independent()) return *result;
+            for(auto& p:active) end=std::max(end,p.expiry());
+        }
+        Event e=next(end,skip||burst||pair);
+        if(skip) return e;
+        if(burst) {
+            R sum=0;
+            for(auto& p:active) sum+=p.tones[0].amp;
+            return sum<threshold?e:common_front(e,sum);
+        }
+        if(pair) return common_front(e);
         if(active.size()<2||e.at==now) return e;
         auto q=find_peak(e.at);
         if(q.magnitude<threshold) return e;
@@ -261,7 +417,14 @@ public:
         dir=dir.unit();
         Id id=++serial;
         active.push_back({id,origin,dir,now,width,{{lambda,amp,mod1(phase),dir*(h/lambda),id}}});
-        settle();
+        // The newly born shell has exactly zero field now. It can only
+        // cause an immediate event if a cell is located at this source.
+        prediction.reset();
+        for(int j=0;j<int(cells.size());++j) if(same_point(origin,cells[j].x)) {
+            stimulate(int(active.size())-1,j);
+            settle();
+            break;
+        }
     }
     void settle() {
         prediction.reset();
@@ -269,6 +432,7 @@ public:
             Event e=next(now);
             if(e.kind==Hit) { stimulate(e.i,e.j); continue; }
             if(e.kind==Expire) { active.erase(active.begin()+e.i); ++culled; continue; }
+            if(separated() || below_threshold()) return;
             auto q=find_peak(now);
             if(q.magnitude<threshold) return;
             collapse(q);

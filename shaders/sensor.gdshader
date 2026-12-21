@@ -3,6 +3,7 @@ render_mode unshaded;
 uniform sampler2D records : filter_nearest, repeat_disable;
 uniform int count;
 uniform int cell_count;
+uniform bool shared_origin;
 uniform int detector;
 uniform mat3 frame;
 uniform vec3 eye;
@@ -42,6 +43,20 @@ vec3 srgb(vec3 x){
 	return mix(12.92*x,1.055*pow(x,vec3(1.0/2.4))-.055,step(vec3(.0031308),x));
 }
 
+// Compute the physical pixel geometry only once per fragment when all
+// incident packets share an emission point, including the metric path.
+void geometry(vec3 source, vec3 delta, out vec3 local, out float r,
+		out float shift, out float footprint) {
+	vec3 d = eye-source;
+	local = d+delta;
+	r = length(local);
+	vec3 n = local/max(r,1.e-25);
+	float dr = (2.*dot(d,delta)+dot(delta,delta))/max(r+length(d),1.e-25);
+	shift = dr;
+	if(cell_count>0) shift+=delay(source,n,r);
+	footprint = PITCH*length(vec2(dot(n,frame[0]),dot(n,frame[1])));
+}
+
 void fragment(){
 	// The UV here addresses a physical pixel, never a view ray.
 	vec2 pixel = floor(UV*vec2(3840.,2160.))+0.5;
@@ -50,18 +65,19 @@ void fragment(){
 	vec3 signal = vec3(0.);
 	float field = 0.0;
 	float averaged = 0.0;
+	vec3 local=vec3(0.);
+	float r=0.,shift=0.,footprint=0.;
+	if(shared_origin && count>cell_count){
+		geometry(row(cell_count,0).xyz,delta,local,r,shift,footprint);
+	}
 	for(int i=cell_count;i<count;i++){
 		vec4 src = row(i,0); // origin, pulse half-width
 		vec4 axis = row(i,1); // direction, physical wavelength
 		vec4 spec = row(i,2); // linear tristimulus response, amplitude
 		vec4 info = row(i,3); // centre phase, end-of-group, reserved, centre lag
-		vec3 d = eye-src.xyz;
-		vec3 local = d+delta;
-		float r = length(local);
-		vec3 n = local/max(r,1.e-25);
-		// Rationalized radial difference preserves submicron wavefront sag.
-		float dr = (2.*dot(d,delta)+dot(delta,delta))/max(r+length(d),1.e-25);
-		float shift = dr+delay(src.xyz,n,r);
+		if(!shared_origin) {
+			geometry(src.xyz,delta,local,r,shift,footprint);
+		}
 		float u = (info.w+shift)/src.w;
 		if(abs(u)<1.0){
 			float v = 1.0-u*u;
@@ -69,7 +85,7 @@ void fragment(){
 			float gain = L*inversesqrt(L*L+r*r+3.0*back*back);
 			float amplitude = spec.a*gain*v*v*v*exp(-4.5*u*u);
 			// A footprint beyond Nyquist measures mean-square power.
-			float cycles = PITCH*length(vec2(dot(n,frame[0]),dot(n,frame[1])))/axis.w;
+			float cycles = footprint/axis.w;
 			if(cycles>0.5 || abs(shift)>65536.0*axis.w){
 				averaged += 0.5*amplitude*amplitude;
 			} else {
