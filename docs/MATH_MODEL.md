@@ -32,7 +32,11 @@ W(u)=\max(0,1-u^2)^3 e^{-4.5u^2},\qquad
 \Psi_p(x,s)=G W(u)\sum_i A_i\cos\left(2\pi\,\mathrm{red}\left(\phi_i+q/\lambda_i\right)\right).
 $$
 
-Here $\mathrm{red}(z)=z-\lfloor z+1/2\rfloor$. The cubic window gives a twice continuously differentiable boundary without Gaussian tails. There is exactly zero illumination until $s=s_0+r$ and after $s=s_0+r+2w$. The pulse travels radially in 3D, brightest along the requested axis. The singular source is regularized by $L$. Its support has finite thickness and far-field amplitude falls as $1/r$, giving finite integrated squared amplitude. A packet expires at $s_0+2w+L\sum |A_i|/\sqrt{10^{-5}}$, when even the squared envelope upper bound at the inner edge is negligible. Expiry is independent of detector and wavelength.
+Here $\mathrm{red}(z)=z-\lfloor z+1/2\rfloor$. The cubic window gives a twice continuously differentiable boundary without Gaussian tails. There is exactly zero illumination until $s=s_0+r$ and after $s=s_0+r+2w$. The pulse travels radially in 3D, brightest along the requested axis. The singular source is regularized by $L$. Its support has finite thickness and far-field amplitude falls as $1/r$, giving finite integrated squared amplitude. A packet expires at $s_0+2w+L\sum |A_i|/\sqrt{10^{-5}}$, when even the squared envelope upper bound at the inner edge is negligible. This dispersion limit is independent of detector and wavelength.
+
+### Causal retirement
+
+A packet can leave the live set earlier. At the current observer position $E$, the inner shell radius $s-s_0-2w$ must clear both $|E-o|+0.021+0.018N_{cells}$ and every $|x_c-o|+a$. The first margin encloses the sensor in any orientation and budgets a maximum path correction for each core. The scheduler also checks possible later interference and scheduled downstream encounters. A later source whose leading edge is already entirely behind the inner shell cannot catch it at equal speed. An inconclusive bound keeps the packet alive. These rules apply to metric and ordinary packets regardless of spectrum. Escaped energy stays in the ledger. Later camera motion and new injections cannot recover a retired shell.
 
 ## Metric implosion and snap-back
 
@@ -56,15 +60,22 @@ W_i=\int_{V_i}\rho_i(y)\max(0,1-V_a/V_i)\,d^3y
 S_{\rm collapse}=\frac{a}{c}\sum_i W_i.
 $$
 
-Take $\eta=1/8$, $W_* = 2(1-1/512)$ and $S_*=aW_*/c$. The metric mode has
+Let $f_i=W_i/E_i$, $W_* = 2(1-1/512)$ and $S_*=aW_*/c$. Divide logarithmic loss per collapse by $N=1000$.
 
 $$
-E_R=\sum_i\eta W_i,\quad E_{i,\rm trapped}=E_i-\eta W_i,\qquad
+\ell_i = 1-(1-f_i/8)^{1/N},\qquad
+(1-\ell_i)^N=1-f_i/8 .
+$$
+
+At constant compression, 1,000 cycles leave the same energy fraction as one cycle of the previous model before rounding. Actual cascade length also depends on external triggers, geometry, phase and threshold crossings. The recoil and trapped shares are
+
+$$
+E_R=\sum_i E_i\ell_i,\quad E_{i,\rm trapped}=E_i(1-\ell_i),\qquad
 A_R=0.55\,S_{\rm collapse}/S_*,\quad
 \lambda_R=550\,{\rm nm}\,S_{\rm collapse}/S_* .
 $$
 
-These calibration choices place the default two-unit collapse at 550 nm. The recoil is a metric mode with energy normalization $E_R=(\eta W_*\,550\,{\rm nm}/0.55^2) A_R^2/\lambda_R$. It uses the same causal finite window with isotropic gain $L/\sqrt{L^2+r^2}$, zero net momentum and phase 0 or 1/2 according to the collapse sign. Its leading edge is $|x-x_c|=s-s_c$.
+These calibration choices place the default two-unit collapse at 550 nm. The metric mode retains its action-based amplitude and wavelength. Its effective energy coupling is now $\eta=E_R/\sum_i W_i$ for nonzero work, giving $E_R=(\eta W_*\,550\,{\rm nm}/0.55^2) A_R^2/\lambda_R$. It uses the same causal finite window with isotropic gain $L/\sqrt{L^2+r^2}$, zero net momentum and phase 0 or 1/2 according to the collapse sign. Its leading edge is $|x-x_c|=s-s_c$.
 
 The accounting unit is $2^{-2200}$ model energy units. Each radiated share is rounded down once to this unit and the trapped share is the exact integer remainder. Arbitrary-size integers maintain
 

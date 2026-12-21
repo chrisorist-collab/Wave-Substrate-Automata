@@ -24,7 +24,9 @@ func _initialize() -> void:
 	var hit: PackedFloat64Array = w.exchange(10.0)
 	assert(hit[2]==1 and hit[3]==2 and hit[4]==1)
 	var ledger: PackedFloat64Array = w.exchange(-2.0)
-	assert(ledger[0]==3.0 and ledger[2]>0.0 and ledger[3]>0.0 and ledger[5]==0.0)
+	# Both recoils have cleared the detector and are now escaped energy.
+	assert(hit[1]==0 and ledger[0]==3.0 and ledger[2]>0.0 and ledger[3]==0.0)
+	assert(ledger[4]>0.0 and ledger[5]==0.0)
 	w.exchange(-1.0)
 	var offset: PackedFloat64Array = w.exchange(550e-9,0.0,0.0,-1.0,0.0,0.43,-0.1,2.1)
 	assert(offset[6]==0.43 and offset[7]==-0.1 and offset[8]==2.1)

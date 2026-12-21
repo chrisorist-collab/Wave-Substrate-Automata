@@ -3,17 +3,30 @@
 #include <optional>
 
 namespace wave {
+// Scale logarithmic loss per collapse. For fixed geometry, 1000 new
+// generations retain the energy of one legacy generation before rounding.
+inline R loss_fraction(const R& compressed) {
+    return -expm1(log1p(-legacy_recoil_coupling*compressed)/cascade_persistence);
+}
+
 // Uniform shell energy density and compression work integrated over the
 // participating shell. Use a mode's complete support during launch.
 inline Parent compress(const Packet& p,R at) {
     R outer=std::max(p.radius(at),2*p.width),inner=outer-2*p.width;
     R shell=(outer-inner)*(outer*outer+outer*inner+inner*inner);
     R volume=2*tau*shell/3;
-    R fraction=std::max(R(0),1-core*core*core/shell);
-    R work=amount(p.energy)*fraction;
-    Energy emitted=units(recoil_fraction*work);
+    static const R standard_shell=8*half_width*half_width*half_width;
+    static const R standard_fraction=1-core*core*core/standard_shell;
+    static const R standard_loss=loss_fraction(standard_fraction);
+    static const R standard_scale=sqrt(1-standard_loss);
+    bool standard=inner==0 && p.width==half_width;
+    R fraction=standard?standard_fraction:std::max(R(0),1-core*core*core/shell);
+    R energy=amount(p.energy);
+    R work=energy*fraction;
+    R loss=standard?standard_loss:loss_fraction(fraction);
+    Energy emitted=units(energy*loss);
     Energy trapped=p.energy-emitted;
-    R scale=sqrt(amount(trapped)/amount(p.energy));
+    R scale=standard && energy>R("1e-400")?standard_scale:sqrt(amount(trapped)/energy);
     return {p,at,trapped,volume,work,scale};
 }
 
@@ -81,17 +94,26 @@ inline std::optional<Encounter> downstream(const std::vector<Packet>& packets,Id
     }
     if(bound<threshold) return {};
     // Earliest possible arrival using the monotone rising-envelope bound.
-    R lo=0,hi=span;
-    for(int i=0;i<48;++i) {
-        R mid=(lo+hi)/2;
-        double upper=0;
-        for(auto& t:waves) {
-            double u=std::max(0.,1.-double(mid/t.width)),v=1-u*u;
-            upper+=double(t.amp)*v*v*v*std::exp(-4.5*u*u);
+    // Only estimate the envelope bracket in binary64. Keep sub-cycle
+    // offsets, the clock, phase reduction and extremum checks in R.
+    struct Profile { double width,amp; };
+    std::vector<Profile> profiles;
+    profiles.reserve(waves.size());
+    for(auto& t:waves) profiles.push_back({double(t.width),double(t.amp)});
+    constexpr uint64_t divisions=uint64_t(1)<<48;
+    uint64_t left=0,right=divisions;
+    const double duration=double(span),limit=double(threshold)-1e-12;
+    while(right-left>1) {
+        uint64_t mid=(left+right)/2;
+        double time=duration*(double(mid)/divisions),upper=0;
+        for(auto& t:profiles) {
+            double u=std::max(0.,1.-time/t.width),v=1-u*u;
+            upper+=t.amp*v*v*v*std::exp(-4.5*u*u);
         }
-        if(upper>=double(threshold)-1e-12) hi=mid;
-        else lo=mid;
+        if(upper>=limit) right=mid;
+        else left=mid;
     }
+    R hi=span*right/divisions;
     auto carrier=std::min_element(waves.begin(),waves.end(),[](auto& a,auto& b){return a.lambda<b.lambda;});
     // First crest/trough at or beyond the bound, then envelope-spaced
     // seeds for detuned parents. Newton steps use exact temporal derivatives.

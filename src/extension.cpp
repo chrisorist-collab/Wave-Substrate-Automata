@@ -27,20 +27,28 @@ void* create(void*) {
 }
 void destroy(void*,void* world) { delete static_cast<World*>(world); }
 
-std::vector<double> snapshot(const World& w,V eye={}) {
+std::vector<double> snapshot(const World& w,V eye={},bool frame=false) {
     std::vector<double> data{double(w.now),double(w.active.size()+w.recoils.size()),double(w.cells.size()),
         double(w.formed),double(w.released),double(w.culled)};
     data.reserve(6+14*(w.active.size()+w.recoils.size()+w.cells.size()));
     V previous{};
     R distance{};
     bool have_distance=false;
-    auto encode=[&](const Packet& p,R at,V x,R r,int polarity,Id owner,R metric) {
+    const Packet* next=nullptr;
+    R remaining{};
+    const R guard=sensor_margin(w.cells.size());
+    auto encode=[&](const Packet& p,const R& at,const V& x,const R& r,int polarity,Id owner,const R& metric) {
         if(!have_distance || previous.x!=p.start.x || previous.y!=p.start.y || previous.z!=p.start.z) {
             distance=sqrt((eye-p.start).norm2());
             previous=p.start;
             have_distance=true;
         }
         R lag=distance-p.peak(at);
+        if(frame && abs(lag)>r+guard) {
+            // Preserve the nearest future arrival for the HUD, even in darkness.
+            if(lag>r && (!next || lag-r<remaining)) { next=&p; remaining=lag-r; }
+            return;
+        }
         for(auto& t:p.tones) {
             R phase=mod1(t.phase+lag/t.lambda);
             data.insert(data.end(),{double(x.x),double(x.y),double(x.z),double(r),
@@ -51,8 +59,16 @@ std::vector<double> snapshot(const World& w,V eye={}) {
     };
     for(auto& p:w.active) encode(p,w.now,p.start,p.width,0,p.id,0);
     for(auto& p:w.recoils) encode(p,w.now,p.start,p.width,0,p.id,1);
-    for(auto& c:w.cells) for(auto& a:c.parents)
-        encode(a.packet,a.frozen,c.x,core,c.sign,c.id,c.peak);
+    if(frame) {
+        frame=false;
+        if(next) encode(*next,w.now,next->start,next->width,0,next->id,next->emitter?1:0);
+        for(const auto& c:w.cells)
+            data.insert(data.end(),{double(c.x.x),double(c.x.y),double(c.x.z),double(core),
+                0.,0.,0.,0.,0.,0.,double(c.sign),double(c.id),double(c.peak),0.});
+    } else {
+        for(auto& c:w.cells) for(auto& a:c.parents)
+            encode(a.packet,a.frozen,c.x,core,c.sign,c.id,c.peak);
+    }
     return data;
 }
 void output(void* result,const std::vector<double>& data,GDExtensionCallError* err) {
@@ -67,28 +83,52 @@ void output(void* result,const std::vector<double>& data,GDExtensionCallError* e
     const void* args[]={tmp};
     Name resize("resize");
     API(VariantCall,variant_call)(result,resize,args,1,ret,err);
-    clean(tmp); clean(ret);
-    auto put=API(VariantSetIndexed,variant_set_indexed);
-    auto number=ctor(FLOAT);
-    for(int64_t i=0;i<len;++i) {
-        double d=data[i]; number(tmp,&d);
-        GDExtensionBool valid,oob;
-        put(result,i,tmp,&valid,&oob); clean(tmp);
+    clean(tmp);
+    static auto type_of=API(VariantGetType,variant_get_type);
+    static auto read_int=API(GetVariantToTypeConstructor,get_variant_to_type_constructor)(GDEXTENSION_VARIANT_TYPE_INT);
+    int64_t status=-1;
+    if(err->error==GDEXTENSION_CALL_OK && type_of(ret)==GDEXTENSION_VARIANT_TYPE_INT)
+        read_int(&status,ret);
+    clean(ret);
+    if(status!=0 || type_of(result)!=ARRAY64) throw std::runtime_error("Snapshot resize failed");
+    // Godot 4.4+ exposes the packed array inside an initialized Variant.
+    // Resize first, then take one writable pointer for the whole payload.
+    static auto getter=API(GetVariantGetInternalPtrFunc,variant_get_ptr_internal_getter);
+    static auto internal=getter?getter(ARRAY64):nullptr;
+    static auto index=API(PackedFloat64ArrayOperatorIndex,packed_float64_array_operator_index);
+    if(!internal || !index) {
+        auto put=API(VariantSetIndexed,variant_set_indexed);
+        auto number=ctor(FLOAT);
+        for(int64_t i=0;i<len;++i) {
+            double d=data[i];
+            number(tmp,&d);
+            GDExtensionBool valid,oob;
+            put(result,i,tmp,&valid,&oob);
+            clean(tmp);
+            if(!valid || oob) throw std::runtime_error("Snapshot write failed");
+        }
+        return;
     }
+    auto dst=index(internal(result),0);
+    if(!dst) throw std::runtime_error("Snapshot allocation failed");
+    std::copy(data.begin(),data.end(),dst);
 }
-void invoke(void*,void* world,const void* const* args,GDExtensionInt n,
+void invoke(void* mode,void* world,const void* const* args,GDExtensionInt n,
             void* ret,GDExtensionCallError* err) {
     auto& w=*static_cast<World*>(world);
     err->error=GDEXTENSION_CALL_OK;
+    static auto type_of=API(VariantGetType,variant_get_type);
+    static auto read_float=API(GetVariantToTypeConstructor,get_variant_to_type_constructor)(FLOAT);
     auto number=[&](int i){
-        if(API(VariantGetType,variant_get_type)(args[i])!=FLOAT)
+        if(type_of(args[i])!=FLOAT)
             throw std::invalid_argument("Expected float");
         double x;
-        API(GetVariantToTypeConstructor,get_variant_to_type_constructor)(FLOAT)(&x,const_cast<void*>(args[i]));
+        read_float(&x,const_cast<void*>(args[i]));
         if(!std::isfinite(x)) throw std::invalid_argument("Non-finite argument");
         return x;
     };
     try {
+        if(mode && n!=4) throw std::invalid_argument("observe requires travel and observer position");
         if(n==1) {
             double travel=number(0);
             if(travel==-2) {
@@ -107,8 +147,8 @@ void invoke(void*,void* world,const void* const* args,GDExtensionInt n,
             return;
         } else if(n==4) {
             V eye{number(1),number(2),number(3)};
-            w.advance(number(0));
-            output(ret,snapshot(w,eye),err);
+            w.advance(number(0),eye);
+            output(ret,snapshot(w,eye,mode!=nullptr),err);
             return;
         } else if(n==8) {
             w.inject(number(0),{number(1),number(2),number(3)},number(4),
@@ -137,7 +177,13 @@ void init(void*,GDExtensionInitializationLevel level) {
     m.name=method; m.call_func=invoke;
     m.method_flags=GDEXTENSION_METHOD_FLAG_NORMAL|GDEXTENSION_METHOD_FLAG_VARARG;
     m.has_return_value=true; m.return_value_info=&out;
-    API(ClassdbRegisterExtensionClassMethod,classdb_register_extension_class_method)(library,type,&m);
+    auto register_method=API(ClassdbRegisterExtensionClassMethod,classdb_register_extension_class_method);
+    register_method(library,type,&m);
+    Name observe("observe");
+    static int frame_mode;
+    m.name=observe;
+    m.method_userdata=&frame_mode;
+    register_method(library,type,&m);
     API(VariantGetPtrDestructor,variant_get_ptr_destructor)(GDEXTENSION_VARIANT_TYPE_STRING)(hint);
 }
 void finish(void*,GDExtensionInitializationLevel level) {

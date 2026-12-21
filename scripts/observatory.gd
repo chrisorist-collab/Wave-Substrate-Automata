@@ -101,7 +101,12 @@ func refresh(travel := 0.0) -> void:
 	var eye := camera.position
 	# Restore the exact initial decimal standoff at the binary64 boundary.
 	var z := 3.048 if eye.z == Vector3(0,0,3.048).z else eye.z
-	state = world.exchange(travel,eye.x,eye.y,z) if travel>0.0 else world.exchange(eye.x,eye.y,z)
+	if travel <= 0.0:
+		state = world.exchange(eye.x,eye.y,z)
+	elif world.has_method("observe"):
+		state = world.observe(travel,eye.x,eye.y,z)
+	else:
+		state = world.exchange(travel,eye.x,eye.y,z)
 	var cells: Array[int] = []
 	var rows: Array[int] = []
 	var last_cell := -1.0

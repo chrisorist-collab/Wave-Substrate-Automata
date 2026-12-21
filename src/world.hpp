@@ -1,5 +1,6 @@
 #pragma once
 #include "recoil.hpp"
+#include "pair_search.hpp"
 #include <optional>
 #include <cmath>
 #include <limits>
@@ -21,6 +22,14 @@ class World {
         Peak peak{};
     };
     std::optional<Event> prediction;
+    // Conservative next time any complete trailing edge can clear the
+    // current detector and all point targets. Never use the detector band.
+    std::optional<R> next_retirement;
+    V retirement_eye;
+    void invalidate() {
+        prediction.reset();
+        next_retirement.reset();
+    }
     static Box bounds(const Packet& p,R at) { return Box::ball(p.start,p.radius(at)); }
 
     static bool same_point(const V& a,const V& b) {
@@ -111,7 +120,10 @@ class World {
             if(at>=now && (at<e.at||(at==e.at&&k<e.kind))) e={at,k,i,j};
         };
         for(int k=0;k<int(encounters.size());++k) offer(encounters[k].at,Downstream,k);
+        const bool need_pairs=!contacts_only && end!=now;
         std::vector<Box> points,swept;
+        points.reserve(cells.size());
+        if(need_pairs) swept.reserve(active.size());
         for(auto& c:cells) points.push_back(Box::ball(c.x,0));
         BVH tree(points);
         for(int i=0;i<int(recoils.size());++i) {
@@ -129,9 +141,9 @@ class World {
         for(int i=0;i<int(active.size());++i) {
             auto& p=active[i];
             offer(std::max(now,p.expiry()),Expire,i);
-            if(cells.empty() && contacts_only) continue;
+            if(cells.empty() && !need_pairs) continue;
             Box b=bounds(p,end);
-            swept.push_back(b);
+            if(need_pairs) swept.push_back(b);
             tree.each(b,[&](int j){
                 const auto& c=cells[j];
                 // Exactly one incident leading edge per packet/point pair.
@@ -141,7 +153,7 @@ class World {
                 if(c.external(p)) offer(arrival,Hit,i,j);
             });
         }
-        if(contacts_only || end==now) return e;
+        if(!need_pairs) return e;
         R B=0;
         for(auto& p:active) {
             R inner=std::max(R(0),p.radius(now)-2*p.width);
@@ -378,6 +390,64 @@ class World {
             (a.start-b.start).norm2()==0 && a.bound()<threshold && b.bound()<threshold &&
             a.tones[0].lambda==b.tones[0].lambda;
     }
+    // Two spherical supports can meet only if their launch-time gap fits
+    // the baseline and both leading edges can reach it before either expires.
+    // Join ambiguous pairs too. The guard covers conversions and cancellation
+    // in these local coordinates. The scheduler still checks all cell hits.
+    std::vector<size_t> causal_groups() const {
+        const auto n=active.size();
+        struct Cone { double x,y,z,birth,width,until; };
+        std::vector<Cone> cones;
+        cones.reserve(n);
+        double scale=1;
+        for(auto& p:active) {
+            auto x=p.start-active.front().start;
+            Cone c{double(x.x),double(x.y),double(x.z),double(p.born-active.front().born),
+                   double(p.width),double(p.expiry()-active.front().born)};
+            scale=std::max({scale,std::abs(c.x),std::abs(c.y),std::abs(c.z),
+                            std::abs(c.birth),c.width,std::abs(c.until)});
+            cones.push_back(c);
+        }
+        if(!(scale<1e140)) return {};
+        double guard=scale*1e-12;
+        std::vector<size_t> root(n);
+        std::iota(root.begin(),root.end(),0);
+        auto find=[&](size_t i) {
+            while(root[i]!=i) { root[i]=root[root[i]]; i=root[i]; }
+            return i;
+        };
+        size_t groups=n;
+        for(size_t i=0;i<n;++i) for(size_t j=i+1;j<n;++j) {
+            size_t a=find(i),b=find(j);
+            if(a==b) continue;
+            auto& p=cones[i]; auto& q=cones[j];
+            double gap=std::max(p.birth-q.birth-2*q.width,q.birth-p.birth-2*p.width)-guard;
+            double reach=2*std::min(p.until,q.until)-p.birth-q.birth+guard;
+            double x=p.x-q.x,y=p.y-q.y,z=p.z-q.z,d2=x*x+y*y+z*z;
+            if(reach<0 || d2>reach*reach || (gap>0 && d2<gap*gap)) continue;
+            root[b]=a;
+            if(--groups==1) return {};
+        }
+        for(size_t i=0;i<n;++i) root[i]=find(i);
+        return root;
+    }
+    std::optional<Event> spatial_groups() const {
+        auto roots=causal_groups();
+        if(roots.empty()) return {};
+        std::vector<std::vector<size_t>> members(active.size());
+        for(size_t i=0;i<roots.size();++i) members[roots[i]].push_back(i);
+        Event e=next(active.front().expiry(),true);
+        for(auto& ids:members) {
+            if(ids.size()<2) continue;
+            World group;
+            group.now=now;
+            group.active.reserve(ids.size());
+            for(auto id:ids) group.active.push_back(active[id]);
+            auto local=group.predict();
+            if((local.kind==Nucleate||local.kind==Probe) && local.at<e.at) e=local;
+        }
+        return e;
+    }
     // Disconnected retarded-time intervals at a shared origin cannot
     // exchange energy. Solve each overlapping component independently.
     // Contacts and expiry always refer to the original world indices.
@@ -387,7 +457,7 @@ class World {
         R end=active[0].born+2*active[0].width;
         for(size_t i=1;i<active.size();++i) {
             const auto& p=active[i];
-            if(!same_point(p.start,active[0].start)||p.born<active[i-1].born) return {};
+            if(!same_point(p.start,active[0].start)||p.born<active[i-1].born) return spatial_groups();
             if(p.born>=end) boundaries.push_back(i);
             end=std::max(end,p.born+2*p.width);
         }
@@ -426,6 +496,14 @@ class World {
         }
         if(pair) return common_front(e);
         if(active.size()<2 || one_release()) return e;
+        if(active.size()==2) {
+            if(pair_below(e.at)) return e;
+            if(auto proposal=PairSearch::predict(active,now,e.at)) {
+                if(proposal->at<e.at || e.kind==Probe)
+                    return {proposal->at,Nucleate,-1,-1,proposal->peak};
+                return e;
+            }
+        }
         auto q=find_peak(e.at);
         if(q.magnitude<threshold) return e;
         R lo=now,hi=e.at;
@@ -506,9 +584,8 @@ class World {
         int members=0;
         for(auto& p:active) if(p.release==e.group && p.contains(e.x,now)) ++members;
         if(members<2 || !allowed(e.x)) return;
-        auto f=sample(active,e.x,now,1);
-        if(f.count>=2 && abs(f.value)>=threshold)
-            collapse({e.x,abs(f.value),f.value<0?-1:1});
+        R f=field_value(active,e.x,now);
+        if(abs(f)>=threshold) collapse({e.x,abs(f),f<0?-1:1});
     }
 public:
     R now{};
@@ -525,10 +602,8 @@ public:
     }
     struct Metric { R field,curvature,stretch; };
     Metric metric(V x) const {
-        R f=sample(active,x,now,1).value;
+        R f=field_value(active,x,now)+field_value(recoils,x,now);
         for(auto& c:cells) f+=c.field(x-c.x);
-        for(auto& p:recoils) if(p.contains(x,now))
-            for(auto& t:p.tones) f+=t.amp*p.envelope(x,now)*cos(tau*p.phase(t,x,now));
         R k=f/(threshold+abs(f));
         return {f,k,1+k/4};
     }
@@ -542,7 +617,7 @@ public:
         injected+=energy;
         // The newly born shell has exactly zero field now. It can only
         // cause an immediate event if a cell is located at this source.
-        prediction.reset();
+        invalidate();
         for(int j=0;j<int(cells.size());++j) if(same_point(origin,cells[j].x)) {
             stimulate(int(active.size())-1,j);
             settle();
@@ -550,7 +625,7 @@ public:
         }
     }
     void settle() {
-        prediction.reset();
+        invalidate();
         for(;;) {
             Event e=next(now);
             if(e.kind==Hit) { stimulate(e.i,e.j); continue; }
@@ -563,14 +638,100 @@ public:
             collapse(q);
         }
     }
-    void advance(R travel) {
+private:
+    // At speed c a new disturbance behind a trailing edge cannot catch up.
+    // Keep all fronts capable of a later contact, including metric arrivals.
+    void retire_passed(const V& eye) {
+        if(active.empty() && recoils.empty()) return;
+        if(next_retirement && now<*next_retirement) {
+            // Moving the eye by d can bring clearance forward by at most d.
+            if(same_point(eye,retirement_eye) ||
+               (eye-retirement_eye).norm2()<sq(*next_retirement-now)) return;
+        }
+        retirement_eye=eye;
+        next_retirement.reset();
+        const R guard=sensor_margin(cells.size());
+        auto postpone=[&](const R& s) {
+            if(!next_retirement || s<*next_retirement) next_retirement=s;
+        };
+        std::optional<bool> quiet;
+        auto no_future_peaks=[&](){
+            if(!quiet.has_value()) {
+                // Directional gain is <= this monotone radial envelope.
+                double ceiling=0.;
+                for(auto& p:active) {
+                    double r=std::max(0.,double(p.radius(now)-2*p.width));
+                    ceiling+=double(p.bound())*0.42/std::hypot(0.42,r);
+                }
+                quiet=encounters.empty() && (one_release() || separated() ||
+                      ceiling+1e-12*active.size()<double(threshold) || below_threshold());
+                if(!*quiet && encounters.empty() && active.size()>1) {
+                    auto components=causal_groups();
+                    if(!components.empty()) {
+                        quiet=true;
+                        for(size_t i=0;i<components.size();++i)
+                            if(components[i]!=i) { quiet=false; break; }
+                    }
+                }
+            }
+            return *quiet;
+        };
+        V anchor{};
+        R last_pass{};
+        bool have_anchor=false;
+        auto done=[&](const Packet& p) {
+            if(!have_anchor || !same_point(anchor,p.start)) {
+                anchor=p.start;
+                have_anchor=true;
+                last_pass=sqrt((eye-anchor).norm2())+guard;
+                for(auto& cell:cells)
+                    last_pass=std::max(last_pass,sqrt((cell.x-anchor).norm2())+core);
+            }
+            R pass=p.born+2*p.width+last_pass;
+            if(now<pass) { postpone(pass); return false; }
+            if(no_future_peaks()) return true;
+            // Existing sources can still form new cells. Require their
+            // entire future light cones to lie inside this shell's wake.
+            for(auto& other:active) {
+                if(other.id==p.id) continue;
+                R gap=other.born-p.born-2*p.width;
+                if(gap<0 || (other.start-p.start).norm2()>gap*gap) {
+                    postpone(now+p.width);
+                    return false;
+                }
+            }
+            return true;
+        };
+        // Classify against the unmodified world before compacting either list.
+        std::vector<unsigned char> remove;
+        remove.reserve(active.size()+recoils.size());
+        for(auto& p:active) remove.push_back(done(p));
+        for(auto& p:recoils) remove.push_back(done(p));
+        size_t index=0;
+        auto retire=[&](const Packet& p) {
+            if(!remove[index++]) return false;
+            escaped+=p.energy;
+            ++culled;
+            return true;
+        };
+        size_t count=std::erase_if(active,retire);
+        count+=std::erase_if(recoils,retire);
+        if(count) {
+            invalidate(); // cached vector indices no longer apply
+            std::erase_if(encounters,[&](const Encounter& e){
+                return std::none_of(active.begin(),active.end(),[&](auto& p){return p.release==e.group;});
+            });
+        }
+    }
+public:
+    void advance(R travel,const V& eye=V{0,0,R("3.048")}) {
         if(travel<0) throw std::invalid_argument("Negative travel");
         R end=now+travel;
         while(now<end && (!active.empty() || !recoils.empty())) {
             if(!prediction) prediction=predict();
             if(prediction->at>end) break;
             Event e=*prediction;
-            prediction.reset();
+            invalidate();
             now=e.at;
             if(e.kind==Probe) continue;
             if(e.kind==Hit) stimulate(e.i,e.j);
@@ -581,6 +742,7 @@ public:
             settle();
         }
         now=end;
+        retire_passed(eye);
     }
 };
 } // namespace wave

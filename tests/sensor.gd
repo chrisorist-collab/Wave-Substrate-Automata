@@ -149,7 +149,8 @@ func test() -> void:
 	await RenderingServer.frame_post_draw
 	assert(lab.sensor.get_texture().get_image().get_pixel(1920,1080).v == 0.0)
 	lab.emit_at(centre)
-	assert(lab.state[1]==4 and lab.state[2]==0 and lab.state[4]==1)
+	# The original recoil has cleared the sensor. Only the trigger and two parents remain.
+	assert(lab.state[1]==3 and lab.state[2]==0 and lab.state[4]==1 and lab.state[5]==1)
 	lab.world.exchange(0.5)
 	lab.refresh()
 	assert(lab.state[2]==1 and lab.state[3]==2 and lab.state[4]==1)
@@ -172,15 +173,15 @@ func test() -> void:
 	click(centre)
 	var start := Time.get_ticks_msec()
 	var seen := false
-	while lab.state[0]<3.38:
+	while lab.state[1]>0:
 		await RenderingServer.frame_post_draw
 		assert(Time.get_ticks_msec()-start<15000)
-		assert(lab.state[1]==1.0 and lab.state[2]==0.0 and lab.state[4]==0.0)
+		assert(lab.state[1]+lab.state[5]==1.0 and lab.state[2]==0.0 and lab.state[4]==0.0)
 		if lab.state[0]>3.16 and lab.state[0]<3.22 and not seen:
 			frame = lab.sensor.get_texture().get_image()
 			for x in range(1900,2350,17):
 				if frame.get_pixel(x,1080).g>0.25: seen = true
-	assert(seen)
+	assert(seen and lab.state[5]==1.0 and lab.state[0]>=3.348)
 	await RenderingServer.frame_post_draw
 	assert(lab.sensor.get_texture().get_image().get_pixel(1920,1080).v==0.0)
 	print("PASS: focus, input, single live click, 4K arrival/departure, tilt, nine bands, dark cell and reset")

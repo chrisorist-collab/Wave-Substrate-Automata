@@ -6,7 +6,7 @@ A continuous-space wave and point-cell experiment for Godot 4. A native C++20 ex
 
 ## Play on Windows x64
 
-Extract the entire archive first. Double-click **Play.cmd**, or import **project.godot** into Godot 4.4+ and press **F5**. The included x64 DLL was tested in standard Godot 4.7.2. The launcher checks GODOT4, PATH, then D:\GameDev\Tools. You can also drop the engine executable on the launcher. For a fresh command-line checkout, run the engine once with `--headless --import` in the project directory before running it normally.
+Extract the entire archive first. Double-click **Play.cmd**, or import **project.godot** into Godot 4.4+ and press **F5**. The included Windows x64 DLL is a compile-only build. Restart Godot after replacing it. The launcher checks GODOT4, PATH, then D:\GameDev\Tools. You can also drop the engine executable on the launcher. For a fresh command-line checkout, run the engine once with `--headless --import` in the project directory before running it normally.
 
 The sensor starts black. **Click once** inside the sensor to launch a finite pulse from the clicked location on the camera-facing plane through world zero. The clock runs by default. For a centre click at the initial 3.048 m standoff and 0.70 m per wall second the leading edge arrives after **4.35 seconds**, the envelope peaks after **4.55 seconds**, and the trailing edge clears after **4.75 seconds**. Very low amplitudes round to black. A pulse can still be traveling away after the sensor has gone dark. The ARRIVAL readout is model time to the centre of a stationary, unobstructed detector.
 
@@ -48,11 +48,13 @@ set GODOT4=C:\path\to\Godot_v4.7.2-stable_win64.exe
 "%GODOT4%" --script res://tests/sensor.gd
 ```
 
-The build runs the native tests. The last test needs a graphics device and performs pixel readbacks. Look for PASS and check for assertion or shader errors. The current binary and launcher target Windows x64.
+Use `build.cmd --library-only` to compile the DLL alone. Running `build.cmd` without arguments also runs the native tests. The last test needs a graphics device and performs pixel readbacks. Look for PASS and check for assertion or shader errors. The current binary and launcher target Windows x64.
 
 ## Performance
 
-See the [100-pulse benchmarks](docs/PERFORMANCE.md) for the simulation and rendering results, workloads and reproduction commands. If you are upgrading an existing checkout, restart Godot so it loads the new native library.
+Playback remains at 0.7 metres of light travel per wall second. The solver groups waves by possible contact and refines two-source candidates at full precision. The renderer receives a compact snapshot. The [100-pulse benchmarks](docs/PERFORMANCE.md) describe earlier builds. This revision has no measured speedup.
+
+At a fixed compression fraction, 1,000 collapses now remove the same fraction of stored energy as one previous collapse, up to rounding. Actual propagation requires external stimulation and qualifying interference. Once a shell clears the current detector and all cells, the scheduler retires it when it can rule out later interactions. Retired packets count toward escaped energy and cannot be brought back by moving the camera.
 
 ## Model and scope
 

@@ -1,4 +1,6 @@
-# Cascade verification
+# Historical cascade verification
+
+The results below describe the earlier metric-cascade build (dbfb70d). The persistent-cascade library was compiled only. The updated checks for escaped energy and shell retirement have not been run.
 
 Built with Windows x64, MSVC 14.52 and Boost 1.87.0. The Godot 4.7.2 checks used the local Forward+ D3D12 configuration on an RTX 5080.
 

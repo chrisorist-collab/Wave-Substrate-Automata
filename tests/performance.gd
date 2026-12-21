@@ -48,9 +48,11 @@ func run() -> void:
 	if mode=="replay":
 		lab.world=Replay.new()
 	elif mode in ["stream","overlap"]:
+		# Keep the whole 100-pulse train in flight during population and timing.
+		lab.camera.position = Vector3(0,0,60)
 		for i in 100:
 			lab.world.exchange(550e-9,0.0,0.0,1.0,0.0)
-			lab.world.exchange(0.07 if mode=="overlap" else 0.30)
+			lab.world.exchange(0.07 if mode=="overlap" else 0.30,0.0,0.0,60.0)
 	elif mode=="crossing":
 		for i in 100:
 			var axis := Vector3(0.005*sin(i),0.003*cos(i),1.0).normalized()

@@ -15,13 +15,20 @@ inline const R h("6.62607015e-34"), threshold("1.30"), length_scale("0.42"), cor
 inline const R density_floor("1e-5"), half_width("0.14");
 inline R mod1(R x) { return x - floor(x + R(0.5)); }
 inline R sq(R x) { return x*x; }
+// 20.65 mm detector half-diagonal and up to 17.5 mm path delay per core.
+inline R sensor_margin(size_t cells) {
+    static const R sensor("0.021"),lens("0.018");
+    return sensor+lens*cells;
+}
 
 // Exact additive accounting in binary model-energy units. Even the square
 // of a binary64 subnormal fits. Field evaluation remains high precision.
 using Energy=boost::multiprecision::cpp_int;
 inline Energy units(R x) { return ldexp(x,2200).convert_to<Energy>(); }
 inline R amount(const Energy& x) { return ldexp(R(x),-2200); }
-inline const R light_speed(299792458), recoil_fraction=R(1)/8;
+inline const R light_speed(299792458);
+inline constexpr unsigned cascade_persistence=1000;
+inline const R legacy_recoil_coupling=R(1)/8;
 inline const R reference_work=2*(1-R(1)/512); // two standard packets
 inline const R reference_amplitude("0.55"), reference_wavelength("550e-9");
 
@@ -160,6 +167,7 @@ class BVH {
     }
 public:
     explicit BVH(const std::vector<Box>& b) {
+        if(!b.empty()) nodes.reserve(2*b.size()-1);
         std::vector<int> order(b.size());
         std::iota(order.begin(),order.end(),0);
         if(!b.empty()) build(b,order,0,int(b.size()));
@@ -171,6 +179,22 @@ public:
         else { each(b,f,n.left); each(b,f,n.right); }
     }
 };
+
+// Value-only queries need neither derivatives nor a second range reduction.
+inline R field_value(const std::vector<Packet>& packets,const V& x,const R& s) {
+    R value=0;
+    for(const auto& p:packets) {
+        V d=x-p.start;
+        R r=sqrt(d.norm2()),lag=r-p.peak(s);
+        if(abs(lag)>=p.width) continue;
+        R u=lag/p.width,v=1-u*u;
+        R angular=p.emitter?R(0):3*sq(r-p.dir.dot(d));
+        R gain=length_scale/sqrt(sq(length_scale)+r*r+angular);
+        R w=gain*v*v*v*exp(-R(4.5)*u*u);
+        for(const auto& t:p.tones) value+=w*t.amp*cos(tau*mod1(t.phase+lag/t.lambda));
+    }
+    return value;
+}
 
 // Signed gradient and negative Hessian. LDL^T also tests strict curvature.
 struct Jet {

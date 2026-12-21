@@ -1,4 +1,6 @@
-# Performance at 100 pulses
+# Historical performance at 100 pulses
+
+These measurements predate the persistent-cascade changes. This build has no measured speedup or frame-rate guarantee. The stream and overlap workloads now place the detector at 60 m to keep all 100 pulses in flight under causal retirement. The application and the crossing workload retain the 3.048 m standoff.
 
 Measured on Windows x64 using Godot 4.7.2, Forward+ with D3D12 and an RTX 5080. The application rendered a 3840 × 2160 sensor and a 1440 × 810 presentation window. VSync and the frame cap were off for these measurements. The checked-in project also supports the Compatibility renderer. Its timings can differ.
 

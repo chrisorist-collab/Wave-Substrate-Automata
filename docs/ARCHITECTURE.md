@@ -12,6 +12,7 @@ Wave-Substrate-Automata/
 ├── src/
 │   ├── field.hpp                 precision, field jets, packet, point, BVH
 │   ├── recoil.hpp                compression, energy split and downstream search
+│   ├── pair_search.hpp           local two-source candidate prediction
 │   ├── world.hpp                 prediction, threshold search and transfers
 │   └── extension.cpp             RefCounted WaveWorld and snapshot ABI
 ├── scenes/Observatory.tscn       application entry
@@ -41,7 +42,11 @@ The scheduler predicts a leading-edge hit, dispersion expiry, overlap probe or c
 
 At collapse the World stores each original packet with its own freeze time, volume, compression work and retained energy. src/recoil.hpp defines the volume integral, radiated share and forward extremum search. Metric shells use a separate live list. They share the cell BVH and event clock with ordinary packets. Their emitter IDs exclude immediate feedback, and they never consume themselves when they stimulate another cell. Release restores independent packets. A pending downstream event carries a group ID, a candidate position and a time. It must pass a fresh support and signed-field check to create a cell.
 
-The common two-pulse case uses a bounded temporal search. The general solver uses analytic spatial derivatives and local numerical refinement. BVH construction typically costs O(n log n). Dense interactions can generate O(n²) candidate pairs, and gradient evaluations scan active tones. Overlapping many different frequencies can stall the main thread. No physical grid or wavelength cutoff is used.
+Coincident carriers have a bounded temporal search. For two separate single-tone launches in a well-scaled range, a binary64 solver works in local coordinates and brackets the candidate with up to 28 subdivisions. The native 155-digit solver refines the final candidate and checks support, curvature and threshold. Ineligible or unsuccessful searches fall back to the general solver. Both methods search local extrema and may choose different peaks.
+
+The scheduler groups packets by overlapping retarded times at a common launch point. For scattered sources it uses launch separation, support thickness and remaining lifetime to group possible interactions. Cell contacts and expiries remain global. BVH construction typically costs O(n log n). Dense clusters can still require O(n²) candidate pairs and repeated field evaluation.
+
+After advance, the scheduler removes shells that have passed the current detector and all cells when future interactions can be ruled out. The one-argument advance assumes the initial detector position. A cached clearance time avoids scanning every wave each frame. Source changes, interactions and observer displacement can force an earlier update. Removal invalidates indexed predictions and transfers the wave budget to escaped energy.
 
 ## Native interface
 
@@ -52,14 +57,15 @@ Use `ClassDB.instantiate("WaveWorld")` following extension import. The C ABI acc
 | exchange() | Read with reference point zero |
 | exchange(x, y, z) | Read with phase and radial offset referenced to the detector centre |
 | exchange(distance) | Advance by nonnegative metres of light travel |
-| exchange(distance, x, y, z) | Advance and return one observer snapshot |
+| exchange(distance, x, y, z) | Advance and return one full observer snapshot |
+| observe(distance, x, y, z) | Advance and return a compact playback snapshot |
 | exchange(-1.0) | Reset state, energy accounts, pending events and counters |
 | exchange(-2.0) | Return injected, mobile, trapped, recoil, escaped and residual energy |
 | exchange(w, dx, dy, dz, cycles, x, y, z) | Inject at the specified world point with unit amplitude |
 | exchange(w, dx, dy, dz, cycles) | Inject from the origin with unit amplitude |
 | exchange(w, dx, dy, dz, cycles, amplitude) | Inject with a specified positive amplitude |
 
-The six header fields are clock distance, active packet count including recoil, cell count, total collapses, releases and culls. Each following block of 14 doubles describes one active or frozen tone.
+Both methods bulk-copy a contiguous array into Godot. The six header fields are clock distance, active packet count including recoil, cell count, total collapses, releases and culls. Each following block of 14 doubles describes one active or frozen tone for `exchange`. For `observe`, the header still counts the entire world, while the rows include possible sensor intersections, the closest later arrival for the HUD and one metric record per cell. Unused tone fields in metric records are zero.
 
 | Offset | Meaning |
 | --- | --- |
